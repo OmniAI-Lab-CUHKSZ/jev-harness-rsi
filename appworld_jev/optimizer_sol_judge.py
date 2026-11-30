@@ -1,11 +1,17 @@
 """Independent Sol calls over recorded public execution evidence."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from optimizer_evidence import field_at
 from optimizer_review import AccountSol
 from optimizer_sol import EFFORT, MODEL, budgeted_turn, save
 from optimizer_tools import compact_value, public_event, read
+
+
+def parallel_judgments(check, items):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(check, items))
 
 
 INSTRUCTIONS = """You are the independent AppWorld verifier. Judge only the supplied local question. The
@@ -111,3 +117,14 @@ def finish_retention_judgment(record, judge, out):
     result = {k: v for k, v in record.items() if k != "pending_judgment"}
     return {**result, "status": ("valid_alternative", "regression", "undetermined")[decision["index"]],
             "local_judgments": record["local_judgments"] + 1, "judge": decision}
+
+
+def finish_retention_judgments(results, judge, directories):
+    def finish(task):
+        directory = directories[task]
+        result = finish_retention_judgment(results[task], judge, directory)
+        save(directory / "local.json", result)
+        return task, result
+
+    pending = [task for task, result in results.items() if result.get("pending_judgment")]
+    return {**results, **dict(parallel_judgments(finish, pending))}

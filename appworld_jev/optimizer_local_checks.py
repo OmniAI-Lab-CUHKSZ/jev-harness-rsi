@@ -49,12 +49,13 @@ Select conditions before reviewing a draft.
 Only use checks when together they establish the entire selected local expectation."""
 
 
-def normalize_checks(specs):
+def normalize_checks(specs, *, program_names=()):
     if not isinstance(specs, list) or not specs:
         raise ValueError("Supply a nonempty list of public checks")
+    normalized = []
     for spec in specs:
         if isinstance(spec, dict) and set(spec) == {"coverage"}:
-            validate_coverage(spec["coverage"])
+            normalized.append({"coverage": validate_coverage(spec["coverage"], program_names=program_names)})
             continue
         if not isinstance(spec, dict) or set(spec) - {"tool", "args", "omit", "complete", "fields", "occurrence"}:
             raise ValueError("Use only tool, args, omit, complete, fields and occurrence")
@@ -72,7 +73,8 @@ def normalize_checks(specs):
         number = spec.get("occurrence", 1)
         if type(number) is not int or number < 1:
             raise ValueError("occurrence must be a positive integer")
-    return specs
+        normalized.append(spec)
+    return normalized
 
 
 def public_operations(events):

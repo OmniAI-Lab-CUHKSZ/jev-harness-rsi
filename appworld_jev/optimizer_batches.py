@@ -104,7 +104,12 @@ class ServiceTrials:
         return self.dispatch(tasks, lambda lane, t: lane.run(version, [t], seed, out / t, references)[t])
 
     def retain(self, parent, version, rows, out):
-        return self.dispatch(rows, lambda lane, t: lane.retain(parent, version, {t: rows[t]}, out / t)[t])
+        results = self.dispatch(rows, lambda lane, t: lane.replay_retention(parent, version, {t: rows[t]}, out / t)[t])
+        if self.semantic_judge is None:
+            return results
+        from optimizer_sol_judge import finish_retention_judgments
+
+        return finish_retention_judgments(results, self.semantic_judge, {t: out / t / t for t in results})
 
     def probe(self, version, row, request):
         from optimizer_campaign import probe_prefix

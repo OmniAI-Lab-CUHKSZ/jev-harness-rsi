@@ -13,7 +13,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
-from active_version import DEFAULT_RETURNS, DEFAULT_VERSION
+from active_version import DEFAULT_HISTORY, DEFAULT_RETURNS, DEFAULT_VERSION
 from optimizer_sol import (BudgetSpent, EFFORT, FILES, LIMITS, MODEL, RESOURCES, ResponsesSol,
                            budgeted_turn, materialize, phase_kind, phase_limits, resource_text, save)
 from optimizer_tools import (ARCHIVE, SPLIT, execution_highlights, official_check_summary, public_event, read,
@@ -239,7 +239,7 @@ class NativeTrials:
         finally:
             worker.close()
 
-    def retain(self, parent, version, rows, out):
+    def replay_retention(self, parent, version, rows, out):
         out.mkdir(parents=True, exist_ok=True)
         spec = {"directories": [str(self.root / "versions" / v) for v in (parent, version)],
                 "archive": str(self.archive), "returns": str(self.root / "public_returns.json"),
@@ -261,15 +261,15 @@ class NativeTrials:
             if attempt.returncode == 2:
                 attempt = subprocess.run(command, env=runner_env())
             attempt.check_returncode()
-        results = {t: read(out / t / "local.json") for t in rows}
-        if self.semantic_judge is not None:
-            from optimizer_sol_judge import finish_retention_judgment
+        return {t: read(out / t / "local.json") for t in rows}
 
-            for task, original in results.items():
-                if original.get("pending_judgment"):
-                    results[task] = finish_retention_judgment(original, self.semantic_judge, out / task)
-                    save(out / task / "local.json", results[task])
-        return results
+    def retain(self, parent, version, rows, out):
+        results = self.replay_retention(parent, version, rows, out)
+        if self.semantic_judge is None:
+            return results
+        from optimizer_sol_judge import finish_retention_judgments
+
+        return finish_retention_judgments(results, self.semantic_judge, {t: out / t for t in results})
 
 
 class CandidateError(Exception):
@@ -653,6 +653,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 message = {"action": "verify"}
             action = message.get("action")
             reply_data = []
+            recorded_trial = None
             if isinstance(message.get("note"), str):
                 notes.append(message["note"][:1500])
             try:
@@ -702,7 +703,19 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                     if isinstance(message.get("reuse"), dict):
                         focus["reuse"] = message["reuse"]
                     continue
-                if action in ("draft", "preview") and focus is not None:
+                if action == "verify" and "receipt_sources" in message:
+                    if not workflow or focus is None or pending is not None or latest_complete is None or (
+                            not draft_rows or "finding_verdicts" not in last_feedback):
+                        raise ValueError("Correct receipt sources after trying the current draft")
+                    edits = message["receipt_sources"]
+                    focus = workflow.rebind_check_sources(focus, edits, last_feedback["unresolved_findings"])
+                    retained = {key: result for key, result in last_feedback["finding_verdicts"].items()
+                                if key not in edits}
+                    recorded_trial = (draft_rows, last_feedback["impact"], retained)
+                    version = latest_edit["version"]
+                    pending = {"version": version, "number": latest_complete[0],
+                               "proposal": proposals[version]["proposal"]}
+                elif action in ("draft", "preview") and focus is not None:
                     if drafts >= draft_limit:
                         raise ValueError("Draft allowance exhausted; verify the pending preview or skip")
                     probes = message.get("probes", [])
@@ -741,9 +754,15 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 continue
             draft, proposal, draft_number = pending["version"], pending["proposal"], pending["number"]
             trial_dir = out / f"draft_{draft_number}"
+            if recorded_trial is not None:
+                trial_dir /= f"recheck_{turn:02d}"
             pending = None
             try:
-                if workflow:
+                if recorded_trial is not None:
+                    ok, draft_rows, checked, last_feedback = workflow.verify(
+                        draft, focus, references, trial_dir, recorded=recorded_trial)
+                    last_feedback["rechecked_receipt_sources"] = message["receipt_sources"]
+                elif workflow:
                     ok, draft_rows, checked, last_feedback = workflow.verify(draft, focus, references, trial_dir)
                 else:
                     ok, draft_rows, checked, last_feedback = verify(kind, runner, parent, draft, current, references,
@@ -753,13 +772,16 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 ok, draft_rows, checked = False, {}, {}
                 last_feedback = {"reason": "candidate could not run", "error": str(exc)[:2000]}
             last_trial_turn = turn
+            verification_path = trial_dir / "verification.json"
+            verification_reference = verification_path.relative_to(out).as_posix()
             attempts.append({**latest_edit, "tested_turn": turn, "reason": last_feedback["reason"],
                              "target_passed": last_feedback.get("target_passed", []),
-                             "target_tokens": last_feedback.get("target_tokens"), "lost": last_feedback.get("lost", [])})
+                             "target_tokens": last_feedback.get("target_tokens"), "lost": last_feedback.get("lost", []),
+                             "verification_file": verification_reference})
             if budget_ended:
                 last_feedback["verified_after_sol_budget"] = True
-            verification_files[draft_number] = trial_dir / "verification.json"
-            save(verification_files[draft_number], last_feedback)
+            verification_files[draft_number] = verification_path
+            save(verification_path, last_feedback)
             earlier_verification = latest_complete
             if "finding_verdicts" in last_feedback:
                 latest_complete = (draft_number, last_feedback)
@@ -770,7 +792,8 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                     chain.append(proposals[chain[-1]["base"]])
                 save(out / "accepted_patch.json", {"parent": parent, "version": draft, "focus": focus,
                                                    "proposal": proposal, "changes": chain[::-1],
-                                                   "verification": last_feedback})
+                                                   "verification": last_feedback,
+                                                   "verification_file": verification_reference})
                 break
             reason = last_feedback["reason"]
             if budget_ended or drafts >= draft_limit:
@@ -959,8 +982,11 @@ def main():
             source = args.start_version or DEFAULT_VERSION
             catalog = args.catalog or (source / "catalog.json")
             returns = args.returns or DEFAULT_RETURNS
+            history = args.history
+            if history is None and source.resolve() == DEFAULT_VERSION and args.catalog is None and args.returns is None:
+                history = DEFAULT_HISTORY
             initialize_batches(root, catalog, returns, args.shuffle_seed, source=source,
-                               history=args.history, pooled_repairs=args.pooled_repairs)
+                               history=history, pooled_repairs=args.pooled_repairs)
         return
     with single_controller(root):
         plan = read(root / "plan.json")

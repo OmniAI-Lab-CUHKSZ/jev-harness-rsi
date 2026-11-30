@@ -237,7 +237,7 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     return result
 
 
-def review_all(root, batch, phase, parent, current, provider, workers=4, *, previous_stage=None):
+def review_all(root, batch, phase, parent, current, provider, workers=6, *, previous_stage=None):
     from optimizer_campaign import source_index
 
     efficiency = phase_kind(phase) == "efficiency"
@@ -256,7 +256,9 @@ def review_all(root, batch, phase, parent, current, provider, workers=4, *, prev
             previous = root / "rounds" / batch / previous_stage / "reviewed.json"
             if previous.is_file():
                 earlier = read(previous)
+    ordered = sorted(rows, key=lambda row: row.get("total_tokens", 0), reverse=True)
     with ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda r: review_one(root, batch, phase, r, provider, catalogue,
-                                                   earlier.get(r["task_id"]), previous_stage=previous_stage), rows))
-    return {r["task"]: r for r in results}
+        results = {r["task"]: r for r in pool.map(
+            lambda row: review_one(root, batch, phase, row, provider, catalogue,
+                                   earlier.get(row["task_id"]), previous_stage=previous_stage), ordered)}
+    return {row["task_id"]: results[row["task_id"]] for row in rows}

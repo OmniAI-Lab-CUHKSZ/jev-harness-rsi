@@ -32,7 +32,7 @@ def valid_consumer(selector):
             type(selector.get("occurrence", 1)) is int and selector.get("occurrence", 1) > 0)
 
 
-def validate_coverage(spec):
+def validate_coverage(spec, *, program_names=()):
     if not isinstance(spec, dict) or set(spec) - {"expected", "actual", "intersect", "relation", "parent_at"}:
         raise ValueError("Use coverage expected, actual, intersect, relation and parent_at")
     relation = spec.get("relation", "equal")
@@ -40,17 +40,22 @@ def validate_coverage(spec):
         raise ValueError("Use equal, covers, nonempty_subset or ordered_equal")
     if "parent_at" in spec and (type(spec["parent_at"]) is not int or spec["parent_at"] < 1):
         raise ValueError("parent_at must be a cited parent trace line")
+    normalized = dict(spec)
     widths = set()
     consumers = set()
     for side in ("expected", "actual", "intersect"):
         selectors = spec.get(side, [] if side == "intersect" else None)
         if not isinstance(selectors, list) or (not selectors and side != "intersect"):
             raise ValueError(f"Coverage needs receipt selectors for {side}")
+        normalized_selectors = []
         for item in selectors:
             if not isinstance(item, dict) or set(item) - {
                     "source", "keys", "occurrence", "where", "fields", "used_by", "order", "limit"}:
                 raise ValueError("Use source, keys, occurrence, where, fields, used_by, order and limit on a receipt selector")
             source = item.get("source")
+            if isinstance(source, str) and "__" not in source and ":" not in source and source in program_names:
+                source = "program:" + source
+                item = {**item, "source": source}
             if source is None:
                 if "used_by" not in item:
                     raise ValueError("Select the receipt by its source or consuming program")
@@ -84,10 +89,14 @@ def validate_coverage(spec):
                 if isinstance(selector, str):
                     selector = {"program": selector, "occurrence": 1}
                 consumers.add(json.dumps({k: v for k, v in selector.items() if k != "input"}, sort_keys=True))
+            normalized_selectors.append(item)
+        if side in spec:
+            normalized[side] = normalized_selectors
     if len(widths) != 1:
         raise ValueError("Both sides must project the same number of keys")
     if len(consumers) > 1:
         raise ValueError("Use a separate coverage check for each consuming program")
+    return normalized
 
 
 def selected_receipts(spec, receipts, evidence, checkpoint, use, through):

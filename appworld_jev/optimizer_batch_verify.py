@@ -2,6 +2,7 @@
 
 import json
 import re
+from copy import deepcopy
 
 from optimizer_campaign import check_pairs, pair_key, retain_successes, successes, token_sum
 from optimizer_evidence import ExecutionEvidence
@@ -31,7 +32,11 @@ In repair, the intended positive behavior at the cited site must occur for every
 before or after the site belong to their own categories, even when the task still fails. Investigate upstream
 only when it prevents reaching or evaluating an unresolved selected step. A resolved finding does not need
 more edits just because a separate official check failed. For a mechanical check proposed in a review, use it
-as given or refine it in your select action with "checks":{"TASK/1":[...]}. An empty list uses Jev for that finding.
+as given or refine it in your select action with "checks":{"TASK/1":[...]}. An empty list uses the local model judge.
+If a tested draft has the expected receipt under a different source name, use
+{"action":"verify","receipt_sources":{"TASK/1":{"old source":"actual app__api or program:NAME"}}}.
+This corrects only the source in an existing coverage check and uses the same draft's recorded trial.
+Only name sources supported by the cited receipts. The original failed check and old-task comparison still apply.
 In efficiency, inspect the existing programs, choice builder, state, skills, executor and handoffs. Prefer binding,
 abstracting or composing existing components; explain what is missing when adding new logic. Savings are measured
 between the same public effects on both runs, and each targeted successful task must still pass officially.
@@ -264,6 +269,15 @@ class BatchWorkflow:
     def defaults(self):
         return declared_defaults(read(self.runner.archive / "offline/public_functions.json"))
 
+    def prepare_check(self, finding, specs, evidence, defaults, program_names=()):
+        specs = normalize_checks(specs, program_names=program_names)
+        row = self.current[finding["task"]]
+        before = evaluate_checks(specs, None, defaults, official_check_summary(row),
+                                 finding=finding, evidence=evidence)
+        if not observed_failure(finding, before):
+            raise ValueError("The checks did not demonstrate the cited fault on the parent trace.")
+        return {"checks": specs, "parent": before}
+
     def select(self, message, *, recorded=None):
         groups = message["categories"]
         efficiency = self.efficiency
@@ -308,14 +322,20 @@ class BatchWorkflow:
         proposed = message.get("checks", {})
         if not isinstance(proposed, dict) or set(proposed) - set(members):
             raise ValueError("Specify checks only for findings in the selected category")
-        ready, fallback = {}, {}
+        ready, fallback, unbound = {}, {}, {}
         defaults = self.defaults() if not efficiency and (
             proposed or any(self.findings[key].get("checks") for key in members)) else {}
+        catalogue = self.root / "versions" / self.parent / "catalog.json"
+        programs = set(read(catalogue).get("programs", ())) if not efficiency and catalogue.is_file() else set()
         for task in targets:
             row = self.current[task]
             events = trace_events(row)
             timeline = trajectory(events)
             indexed = ExecutionEvidence(events) if not efficiency else None
+            program_names = programs
+            if indexed is not None:
+                program_names = programs | {event["source"].removeprefix("program:") for _, event in indexed.receipts
+                                            if event["source"].startswith("program:")}
             for key in members:
                 finding = self.findings[key]
                 if finding["task"] != task:
@@ -325,18 +345,15 @@ class BatchWorkflow:
                 if efficiency or specs in (None, []):
                     continue
                 try:
-                    specs = normalize_checks(specs)
-                    before = evaluate_checks(specs, None, defaults, official_check_summary(row),
-                                             finding=finding, evidence=indexed)
-                    if observed_failure(finding, before):
-                        ready[key] = {"checks": specs, "parent": before}
-                    else:
-                        fallback[key] = "The checks did not demonstrate the cited fault on the parent trace."
+                    ready[key] = self.prepare_check(finding, specs, indexed, defaults, program_names)
                 except ValueError as error:
                     fallback[key] = str(error)
+                    unbound[key] = specs
         focus = {"categories": groups, "focus": name, "targets": targets, "members": members,
                  "evidence": message["reason"], "reuse": message["reuse"], "public_checks": ready,
                  "check_fallback": fallback}
+        if unbound:
+            focus["unbound_checks"] = unbound
         if chosen_kind is not None:
             focus["kind"] = chosen_kind
         if not efficiency and (self.repair_turns_left is not None or self.stage_budget is not None):
@@ -345,6 +362,43 @@ class BatchWorkflow:
             focus["other_findings"] = {t: [key for key, f in self.findings.items()
                                            if f["task"] == t and key not in selected] for t in targets}
         return focus
+
+    def rebind_check_sources(self, focus, edits, unresolved):
+        if self.efficiency or not isinstance(edits, dict) or not edits or set(edits) - set(unresolved):
+            raise ValueError("Correct receipt sources only for unresolved findings in the current repair trial")
+        ready = dict(focus["public_checks"])
+        fallback = dict(focus["check_fallback"])
+        unbound = dict(focus.get("unbound_checks", {}))
+        defaults = self.defaults()
+        evidence = {}
+        for key, replacements in edits.items():
+            if not isinstance(replacements, dict) or not replacements or not all(
+                    isinstance(old, str) and isinstance(new, str) and new and old != new
+                    for old, new in replacements.items()):
+                raise ValueError("Map an existing source name to a different receipt source")
+            specs = deepcopy(ready.get(key, {}).get("checks", unbound.get(key)))
+            changed = set()
+            for spec in specs if isinstance(specs, list) else ():
+                coverage = spec.get("coverage") if isinstance(spec, dict) else None
+                if not isinstance(coverage, dict):
+                    continue
+                for side in ("expected", "actual", "intersect"):
+                    selectors = coverage.get(side)
+                    for selector in selectors if isinstance(selectors, list) else ():
+                        source = selector.get("source") if isinstance(selector, dict) else None
+                        if isinstance(source, str) and source in replacements:
+                            selector["source"] = replacements[source]
+                            changed.add(source)
+            if changed != replacements.keys():
+                raise ValueError(f"Use sources already named by the coverage check for {key}")
+            finding = self.findings[key]
+            task = finding["task"]
+            if task not in evidence:
+                evidence[task] = ExecutionEvidence(trace_events(self.current[task]))
+            ready[key] = self.prepare_check(finding, specs, evidence[task], defaults)
+            fallback.pop(key, None)
+            unbound.pop(key, None)
+        return {**focus, "public_checks": ready, "check_fallback": fallback, "unbound_checks": unbound}
 
     def feedback_for_sol(self, evidence, previous=None):
         result = dict(evidence)
@@ -395,45 +449,62 @@ class BatchWorkflow:
             result["target_results" if efficiency else "official_episode_outcomes"] = targets
         return result
 
-    def verify(self, version, focus, protected, out):
+    def verify(self, version, focus, protected, out, *, recorded=None):
         targets = {t: self.current[t] for t in focus["targets"]}
         findings = [self.findings[key] for key in focus["members"]]
         consolidate = self.efficiency and any(f.get("kind") == "consolidation" for f in findings)
         current = {t: row for t, row in self.current.items() if row["success"]} if consolidate else targets
-        rows, impact = sampled_rows(self.root, self.runner, version, current, current, out / "targets",
-                                    previous=previous_trials(out))
+        if recorded is None:
+            rows, impact = sampled_rows(self.root, self.runner, version, current, current, out / "targets",
+                                        previous=previous_trials(out))
+            retained = {}
+        else:
+            rows, impact, retained = recorded
         checks_for = focus.get("public_checks", {})
         defaults = self.defaults() if self.efficiency or checks_for else {}
 
-        def examine(lane, task):
-            original = trace_events(current[task])
-            revised = trace_events(rows[task])
-            results = {}
-            for f in (f for f in findings if f["task"] == task):
-                if self.efficiency:
-                    points = anchors(original, defaults)
-                    sides = [measured_span(events, points[f["after"]], points[f["through"]], defaults)
-                             for events in (original, revised)]
-                    preserves_effects = rows[task]["success"] and all(side["matched"] for side in sides)
-                    if f.get("kind") == "consolidation":
-                        verdict = "preserved" if preserves_effects else "consolidation_unverified"
-                    else:
-                        saved = preserves_effects and sides[1]["tokens"] < sides[0]["tokens"]
-                        verdict = "saved" if saved else "no_verified_saving"
-                    results[f["id"]] = {"verdict": verdict,
-                                        "parent": sides[0], "candidate": sides[1]}
-                elif impact[task]["reuse"] and impact[task].get("reference") != "previous_draft":
-                    results[f["id"]] = {"verdict": "still_present", "reason": "complete trajectory unchanged"}
-                else:
-                    results[f["id"]] = self.verify_defect(f, focus, lane, current[task], rows[task],
-                                                          original, revised, defaults, out, impact[task])
-            return results
+        by_task = {}
+        for finding in findings:
+            if finding["id"] not in retained:
+                by_task.setdefault(finding["task"], []).append(finding)
 
-        if hasattr(self.runner, "dispatch"):
-            checks = self.runner.dispatch(targets, examine)
+        def check(lane, finding, original, revised):
+            task = finding["task"]
+            if self.efficiency:
+                points = anchors(original, defaults)
+                sides = [measured_span(events, points[finding["after"]], points[finding["through"]], defaults)
+                         for events in (original, revised)]
+                preserves_effects = rows[task]["success"] and all(side["matched"] for side in sides)
+                if finding.get("kind") == "consolidation":
+                    verdict = "preserved" if preserves_effects else "consolidation_unverified"
+                else:
+                    saved = preserves_effects and sides[1]["tokens"] < sides[0]["tokens"]
+                    verdict = "saved" if saved else "no_verified_saving"
+                return {"verdict": verdict, "parent": sides[0], "candidate": sides[1]}
+            if impact[task]["reuse"] and impact[task].get("reference") != "previous_draft":
+                return {"verdict": "still_present", "reason": "complete trajectory unchanged"}
+            return self.verify_defect(finding, focus, lane, current[task], rows[task],
+                                      original, revised, defaults, out, impact[task])
+
+        def examine(lane, task):
+            original, revised = trace_events(current[task]), trace_events(rows[task])
+            return {finding["id"]: check(lane, finding, original, revised) for finding in by_task[task]}
+
+        if not self.efficiency and getattr(self.runner, "semantic_judge", None) is not None:
+            from optimizer_sol_judge import parallel_judgments
+
+            traces = {task: (trace_events(current[task]), trace_events(rows[task])) for task in by_task}
+
+            def examine_finding(finding):
+                return finding["id"], check(self.runner, finding, *traces[finding["task"]])
+
+            verdicts = dict(parallel_judgments(examine_finding,
+                                              [finding for task in sorted(by_task) for finding in by_task[task]]))
         else:
-            checks = {t: examine(self.runner, t) for t in targets}
-        verdicts = {key:value for by_task in checks.values() for key,value in by_task.items()}
+            checks = (self.runner.dispatch(by_task, examine) if hasattr(self.runner, "dispatch")
+                      else {task: examine(self.runner, task) for task in sorted(by_task)})
+            verdicts = {key: value for outcomes in checks.values() for key, value in outcomes.items()}
+        verdicts = {**retained, **verdicts}
         rejected = [key for key, value in verdicts.items() if value["verdict"] not in {"resolved", "saved", "preserved"}]
         regressed = {t: r for t, r in current.items() if consolidate and not rows[t]["success"]}
         feedback = {"target_passed": [t for t in targets if rows[t]["success"]], "finding_verdicts": verdicts,

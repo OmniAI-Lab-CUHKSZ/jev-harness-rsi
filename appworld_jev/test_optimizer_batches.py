@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 from active_version import DEFAULT_RETURNS, DEFAULT_VERSION
@@ -260,6 +261,7 @@ class BatchTests(unittest.TestCase):
     @patch("optimizer_batch_verify.sampled_rows")
     def test_coverage_proof_still_requires_old_task_retention(self, sample, _, traces):
         w = self.workflow({"A": ["path projection failed"]})
+        save(self.root / "versions/start/catalog.json", {"programs": {"project_unique": {}}})
         w.findings["A/1"].update(start=2, end=2)
         observed = {"event": "native_observation", "ref": "r1", "source": "files__list", "value": ["a"],
                     "count": 1, "complete": True}
@@ -268,10 +270,13 @@ class BatchTests(unittest.TestCase):
                                      "value": [{"value": "a"}]})]
         traces.side_effect = lambda row: prior if row["version"] == "start" else revised
         check = {"coverage": {"expected": [{"source": "files__list", "keys": [""]}],
-                              "actual": [{"source": "program:project_unique", "keys": ["value"]}], "parent_at": 2}}
+                              "actual": [{"source": "project_unique", "keys": ["value"]}], "parent_at": 2}}
         focus = w.select({"categories": [{"name": "projection", "members": ["A/1"]}], "selected": "projection",
                           "reason": "missing paths", "reuse": "list to rows", "checks": {"A/1": [check]}})
         self.assertIn("A/1", focus["public_checks"])
+        self.assertEqual(focus["public_checks"]["A/1"]["checks"][0]["coverage"]["actual"][0]["source"],
+                         "program:project_unique")
+        self.assertEqual(check["coverage"]["actual"][0]["source"], "project_unique")
         sample.return_value = ({"A": row("A", version="draft")}, {"A": {"reuse": False}})
         old = row("older", True)
         w.runner.retain.return_value = {"older": {**old, "status": "regression"}}
@@ -280,6 +285,100 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(verdict["target_passed"], [])
         self.assertEqual(verdict["lost"], ["older@1"])
         self.assertFalse(accepted)
+
+    @patch("optimizer_batch_verify.trace_events", return_value=[])
+    @patch("optimizer_batch_verify.target_execution_feedback", return_value={})
+    @patch("optimizer_batch_verify.sampled_rows")
+    def test_sol_can_judge_two_findings_from_one_task_concurrently(self, sample, _, __):
+        w = self.workflow({"A": ["binding", "coverage"]})
+        w.runner.semantic_judge = Mock()
+        w.runner.dispatch = Mock(side_effect=AssertionError("Sol judgments must not use Jev slots"))
+        sample.return_value = ({"A": row("A", version="draft")}, {"A": {"reuse": False}})
+        focus = {"members": ["A/1", "A/2"], "targets": ["A"], "public_checks": {}}
+        ready = Barrier(2)
+
+        def judge(*_):
+            ready.wait(timeout=5)
+            return {"verdict": "resolved"}
+
+        with patch.object(w, "verify_defect", side_effect=judge):
+            ok, _, _, feedback = w.verify("draft", focus, {}, self.root)
+        self.assertTrue(ok)
+        self.assertEqual(list(feedback["finding_verdicts"]), ["A/1", "A/2"])
+        w.runner.dispatch.assert_not_called()
+
+    @patch("optimizer_batch_verify.trace_events")
+    @patch("optimizer_batch_verify.target_execution_feedback", return_value={})
+    @patch("optimizer_batch_verify.sampled_rows")
+    def test_source_correction_reuses_the_tested_draft_and_still_checks_old_work(self, sample, _, traces):
+        self.initialize()
+        w = self.workflow({"A": ["path projection failed", "missing coverage of listed paths"]})
+        for finding in w.findings.values():
+            finding.update(start=2, end=2)
+        observed = {"event": "native_observation", "ref": "r1", "source": "files__list", "value": ["a"],
+                    "count": 1, "complete": True}
+        prior = [(1, observed), (2, {"event": "native_feedback", "reason": "Unknown observation field"})]
+        revised = [(1, observed), (2, {**observed, "ref": "r2", "source": "program:project_unique",
+                                     "value": [{"value": "a"}]})]
+        traces.side_effect = lambda case: prior if case["version"] == "start" else revised
+        w.runner.semantic_judge = Mock()
+        w.runner.semantic_judge.judge.return_value = {"index": 1, "reason": "Need the projection receipt source"}
+        sample.return_value = ({"A": row("A", version="draft")}, {"A": {"reuse": False}})
+        old = row("older", True)
+        w.runner.retain.return_value = {"older": {**old, "status": "regression"}}
+        check = {"coverage": {"expected": [{"source": "files__list", "keys": [""]}],
+                              "actual": [{"source": "projection_receipt", "keys": ["value"]}], "parent_at": 2}}
+        bound = {"coverage": {**check["coverage"], "actual": [{"source": "program:project_unique", "keys": ["value"]}]}}
+        replies = [
+            {"action": "select", "categories": [{"name": "projection", "members": ["A/1", "A/2"]}],
+             "selected": "projection", "reason": "missing paths", "reuse": "list to rows",
+             "checks": {"A/1": [check], "A/2": [bound]}},
+            {"action": "draft", "components": ["programs"], "edits": [
+                {"resource": "programs.py", "old": "def identity(value):", "new": "# draft\ndef identity(value):"}]},
+            {"action": "verify", "receipt_sources": {"A/1": {"projection_receipt": "program:project_unique"}}},
+        ]
+        provider = Mock()
+        provider.generate.side_effect = [(json.dumps(reply), 5, 2) for reply in replies]
+        with patch("optimizer_batch_verify.evaluate_checks", wraps=evaluate_checks) as evaluate:
+            decision = run_phase(self.root, "b01", w.phase, w.parent, w.current, w.current, {},
+                                 {"older@1": old}, w.runner, provider, {"turns": 3}, workflow=w)
+        directory = self.root / "rounds/b01/repair_1/draft_1"
+        first = read(directory / "verification.json")
+        self.assertEqual(first["unresolved_findings"], ["A/1"])
+        rechecked = read(directory / "recheck_03/verification.json")
+        self.assertEqual(rechecked["finding_verdicts"]["A/1"]["verification"], "program")
+        self.assertEqual(rechecked["finding_verdicts"]["A/2"], first["finding_verdicts"]["A/2"])
+        self.assertEqual(rechecked["unresolved_findings"], [])
+        self.assertEqual(rechecked["lost"], ["older@1"])
+        self.assertEqual(decision["outcome"], "unchanged")
+        self.assertEqual(decision["sol_usage"]["drafts"], 1)
+        self.assertEqual(decision["sol_usage"]["calls"], 3)
+        self.assertEqual(decision["draft_history"][-1]["verification_file"], "draft_1/recheck_03/verification.json")
+        self.assertEqual(evaluate.call_count, 4)
+        sample.assert_called_once()
+        w.runner.semantic_judge.judge.assert_called_once()
+        w.runner.retain.assert_called_once()
+
+    def test_old_task_sol_judgments_run_after_replay_in_an_independent_pool(self):
+        runner = ServiceTrials(self.root, ARCHIVE, self.root / "services", semantic_judge=Mock())
+        rows = {task: row(task, True) for task in ("A", "B")}
+        lane = Mock()
+        lane.replay_retention.side_effect = lambda _p, _v, items, _out: {
+            task: {**reference, "pending_judgment": True} for task, reference in items.items()}
+        ready = Barrier(2)
+
+        def judge(record, _judge, _out):
+            self.assertEqual(lane.replay_retention.call_count, 2)
+            ready.wait(timeout=5)
+            return {"task_id": record["task_id"], "status": "valid_alternative"}
+
+        directory = self.root / "retention"
+        with (patch.object(runner, "dispatch", side_effect=lambda tasks, call: {t: call(lane, t) for t in tasks}),
+              patch("optimizer_sol_judge.finish_retention_judgment", side_effect=judge)):
+            outcomes = runner.retain("start", "draft", rows, directory)
+        self.assertEqual(list(outcomes), ["A", "B"])
+        for task, verdict in outcomes.items():
+            self.assertEqual(read(directory / task / task / "local.json"), verdict)
 
     @patch("optimizer_batch_verify.trace_events", return_value=[])
     def test_multi_cause_membership_is_complete_and_tasks_are_selected_automatically(self, _):
