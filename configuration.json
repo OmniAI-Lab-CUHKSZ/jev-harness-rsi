@@ -1,0 +1,15 @@
+{
+  "execution": {
+    "max_calls": 40,
+    "output_budget": 8192,
+    "generation_tokens": 1024,
+    "api_budget": 300,
+    "timeout_seconds": 900,
+    "thinking_budget": 256,
+    "generation_thinking": true,
+    "history_chars": 18000,
+    "step_review_threshold": 0.6,
+    "step_review_mode": "official_adaptive",
+    "step_review_thinking_budget": 256
+  }
+}

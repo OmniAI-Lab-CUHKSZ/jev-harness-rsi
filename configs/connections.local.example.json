@@ -1,15 +1,15 @@
 {
   "environment": {
     "python": "${APPWORLD_PYTHON}",
-    "script": "${PACKAGE_DIR}/env_worker.py",
-    "args": ["--root", "${APPWORLD_ROOT}", "--compatibility-source", "${PACKAGE_DIR}"],
+    "script": "${CHECKOUT}/deployment/src/jev_harness/env_worker.py",
+    "args": ["--root", "${APPWORLD_ROOT}", "--compatibility-source", "${CHECKOUT}/deployment/src/jev_harness"],
     "read_timeout": 165
   },
   "model_nodes": {
     "local": {
       "python": "${JEV_MODEL_PYTHON}",
-      "script": "${PACKAGE_DIR}/official_model_worker.py",
-      "args": ["--model", "${JEV_MODEL_DIR}", "--service", "${JEV_MODEL_DIR}"],
+      "script": "${CHECKOUT}/deployment/src/jev_harness/official_model_worker.py",
+      "args": ["--model", "${JEV_MODEL_DIR}", "--service", "${JEV_MODEL_DIR}", "--gpu", "0"],
       "read_timeout": 940
     }
   }

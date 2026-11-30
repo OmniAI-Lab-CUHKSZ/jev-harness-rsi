@@ -1,0 +1,4483 @@
+{
+  "file_system__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified"
+    ],
+    "method": "GET"
+  },
+  "file_system__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "file_system__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "file_system__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "file_system__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "file_system__show_directory": {
+    "kind": "list",
+    "fields": [],
+    "method": "GET"
+  },
+  "file_system__create_directory": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "file_system__delete_directory": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "file_system__directory_exists": {
+    "kind": "record",
+    "fields": [
+      "exists"
+    ],
+    "method": "GET"
+  },
+  "file_system__show_file": {
+    "kind": "record",
+    "fields": [
+      "file_id",
+      "path",
+      "content",
+      "created_at",
+      "updated_at"
+    ],
+    "method": "GET"
+  },
+  "file_system__create_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__delete_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "DELETE"
+  },
+  "file_system__update_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "PATCH"
+  },
+  "file_system__file_exists": {
+    "kind": "record",
+    "fields": [
+      "exists"
+    ],
+    "method": "GET"
+  },
+  "file_system__copy_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "destination_file_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__move_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "destination_file_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__copy_directory": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "destination_directory_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__move_directory": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "destination_directory_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__compress_directory": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "compressed_file_path"
+    ],
+    "method": "POST"
+  },
+  "file_system__decompress_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "decompressed_directory_path"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified"
+    ],
+    "method": "GET"
+  },
+  "todoist__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "todoist__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "todoist__search_users": {
+    "kind": "list",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "todoist__show_projects": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "color",
+      "is_inbox",
+      "description",
+      "is_favorite",
+      "is_archived",
+      "created_at",
+      "project_id",
+      "creator.name",
+      "creator.email",
+      "num_tasks",
+      "sections",
+      "collaborators",
+      "pending_invites",
+      "is_shared"
+    ],
+    "method": "GET"
+  },
+  "todoist__create_project": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "project_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_project": {
+    "kind": "record",
+    "fields": [
+      "name",
+      "color",
+      "is_inbox",
+      "description",
+      "is_favorite",
+      "is_archived",
+      "created_at",
+      "project_id",
+      "creator.name",
+      "creator.email",
+      "num_tasks",
+      "sections",
+      "collaborators",
+      "pending_invites",
+      "is_shared"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_project": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_project": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__show_sections": {
+    "kind": "list",
+    "fields": [
+      "project_id",
+      "name",
+      "order_index",
+      "created_at",
+      "section_id",
+      "num_tasks"
+    ],
+    "method": "GET"
+  },
+  "todoist__create_section": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "section_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__delete_section": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_section": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__remove_collaborator_from_project": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__send_project_invite": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "invite_code"
+    ],
+    "method": "POST"
+  },
+  "todoist__accept_project_invite": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "project_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__delete_project_invite": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_tasks": {
+    "kind": "record",
+    "fields": [
+      "project_id",
+      "no_section_tasks",
+      "sections"
+    ],
+    "method": "GET"
+  },
+  "todoist__create_task": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "task_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__assign_or_unassign_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_task": {
+    "kind": "record",
+    "fields": [
+      "project_id",
+      "section_id",
+      "title",
+      "description",
+      "due_date",
+      "priority",
+      "is_completed",
+      "duration",
+      "duration_unit",
+      "order_index",
+      "assignee.name",
+      "assignee.email",
+      "assigner.name",
+      "assigner.email",
+      "created_at",
+      "task_id",
+      "labels",
+      "creator.name",
+      "creator.email",
+      "num_sub_tasks"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__show_sub_tasks": {
+    "kind": "list",
+    "fields": [
+      "task_id",
+      "title",
+      "description",
+      "due_date",
+      "priority",
+      "is_completed",
+      "duration",
+      "duration_unit",
+      "order_index",
+      "created_at",
+      "sub_task_id"
+    ],
+    "method": "GET"
+  },
+  "todoist__create_sub_task": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sub_task_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__delete_sub_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_sub_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__search_labels": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "color",
+      "label_id",
+      "creator.name",
+      "creator.email"
+    ],
+    "method": "GET"
+  },
+  "todoist__create_label": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "label_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_label": {
+    "kind": "record",
+    "fields": [
+      "name",
+      "color",
+      "label_id",
+      "creator.name",
+      "creator.email"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_label": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_label": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__add_label_to_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "todoist__remove_label_from_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__show_task_comments": {
+    "kind": "list",
+    "fields": [
+      "task_id",
+      "content",
+      "created_at",
+      "task_comment_id",
+      "user.name",
+      "user.email",
+      "attachment_file_names"
+    ],
+    "method": "GET"
+  },
+  "todoist__post_task_comment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "task_comment_id"
+    ],
+    "method": "POST"
+  },
+  "todoist__show_task_comment": {
+    "kind": "record",
+    "fields": [
+      "task_id",
+      "content",
+      "created_at",
+      "task_comment_id",
+      "user.name",
+      "user.email",
+      "attachment_file_names"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_task_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__update_task_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__upload_attachment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "attachment_file_name"
+    ],
+    "method": "POST"
+  },
+  "todoist__download_attachment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_attachment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__show_notifications": {
+    "kind": "list",
+    "fields": [
+      "notification_id",
+      "type",
+      "title",
+      "message",
+      "read",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__mark_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "todoist__show_notifications_count": {
+    "kind": "record",
+    "fields": [
+      "notifications_count"
+    ],
+    "method": "GET"
+  },
+  "todoist__delete_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "todoist__mark_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "supervisor__show_active_task": {
+    "kind": "record",
+    "fields": [
+      "instruction",
+      "status",
+      "answer"
+    ],
+    "method": "GET"
+  },
+  "supervisor__complete_task": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "supervisor__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "phone_number",
+      "birthday",
+      "sex"
+    ],
+    "method": "GET"
+  },
+  "supervisor__show_addresses": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "street_address",
+      "city",
+      "state",
+      "country",
+      "zip_code"
+    ],
+    "method": "GET"
+  },
+  "supervisor__show_payment_cards": {
+    "kind": "list",
+    "fields": [
+      "owner_name",
+      "card_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "supervisor__show_account_passwords": {
+    "kind": "list",
+    "fields": [
+      "account_name",
+      "password"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "track_browsing_history",
+      "verified",
+      "is_prime"
+    ],
+    "method": "GET"
+  },
+  "amazon__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "amazon__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_product": {
+    "kind": "record",
+    "fields": [
+      "product_id",
+      "seller_id",
+      "product_type",
+      "name",
+      "description",
+      "price",
+      "delivery_days",
+      "inventory_quantity",
+      "weight",
+      "length",
+      "width",
+      "height",
+      "color",
+      "relative_size",
+      "rating",
+      "num_product_reviews",
+      "num_product_questions",
+      "shareable_link",
+      "variations"
+    ],
+    "method": "GET"
+  },
+  "amazon__search_sellers": {
+    "kind": "list",
+    "fields": [
+      "seller_id",
+      "name"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_seller": {
+    "kind": "record",
+    "fields": [
+      "seller_id",
+      "name",
+      "rating"
+    ],
+    "method": "GET"
+  },
+  "amazon__search_product_types": {
+    "kind": "list",
+    "fields": [],
+    "method": "GET"
+  },
+  "amazon__show_product_feature_choices": {
+    "kind": "record",
+    "fields": [
+      "colors",
+      "relative_sizes",
+      "sellers"
+    ],
+    "method": "GET"
+  },
+  "amazon__search_products": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "seller_id",
+      "product_type",
+      "name",
+      "description",
+      "price",
+      "delivery_days",
+      "inventory_quantity",
+      "weight",
+      "length",
+      "width",
+      "height",
+      "color",
+      "relative_size",
+      "rating",
+      "num_product_reviews",
+      "num_product_questions",
+      "shareable_link",
+      "variations"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_cart": {
+    "kind": "record",
+    "fields": [
+      "delivery_fee",
+      "base_cost",
+      "tax",
+      "gift_wrap_fee",
+      "discount",
+      "total_cost",
+      "promo_code",
+      "promo_valid",
+      "cart_items"
+    ],
+    "method": "GET"
+  },
+  "amazon__clear_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__add_product_to_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_product_from_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_product_quantity_in_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__apply_promo_code_to_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__remove_promo_code_from_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__show_wish_list": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "product_name",
+      "product_type",
+      "rating",
+      "relative_size",
+      "color",
+      "quantity",
+      "price",
+      "inventory_quantity"
+    ],
+    "method": "GET"
+  },
+  "amazon__clear_wish_list": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__add_product_to_wish_list": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_product_from_wish_list": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_product_quantity_in_wish_list": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__move_product_from_cart_to_wish_list": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__move_product_from_wish_list_to_cart": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__add_gift_wrapping_to_product": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__remove_gift_wrapping_from_product": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__show_orders": {
+    "kind": "list",
+    "fields": [
+      "order_id",
+      "address_id",
+      "payment_card_id",
+      "tax",
+      "delivery_fee",
+      "gift_wrap_fee",
+      "discount",
+      "created_at",
+      "address_text",
+      "payment_card_digits",
+      "paid_amount",
+      "order_items"
+    ],
+    "method": "GET"
+  },
+  "amazon__place_order": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "order_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__show_order": {
+    "kind": "record",
+    "fields": [
+      "order_id",
+      "address_id",
+      "payment_card_id",
+      "tax",
+      "delivery_fee",
+      "gift_wrap_fee",
+      "discount",
+      "created_at",
+      "address_text",
+      "payment_card_digits",
+      "paid_amount",
+      "order_items"
+    ],
+    "method": "GET"
+  },
+  "amazon__download_order_receipt": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_payment_cards": {
+    "kind": "list",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "amazon__add_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_card_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__show_payment_card": {
+    "kind": "record",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "amazon__delete_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__show_addresses": {
+    "kind": "list",
+    "fields": [
+      "address_id",
+      "name",
+      "street_address",
+      "city",
+      "state",
+      "country",
+      "zip_code"
+    ],
+    "method": "GET"
+  },
+  "amazon__add_address": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "address_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_address": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_address": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__show_product_reviews": {
+    "kind": "list",
+    "fields": [
+      "review_id",
+      "product_id",
+      "is_verified",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "amazon__write_product_review": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "product_review_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_product_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_product_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__show_product_questions": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "question_id",
+      "question",
+      "num_answers",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "amazon__write_product_question": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "question_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__show_product_question_answers": {
+    "kind": "list",
+    "fields": [
+      "question_answer_id",
+      "question_id",
+      "is_verified",
+      "answer",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "amazon__write_product_question_answer": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "question_answer_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__delete_product_question": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_product_question": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__delete_product_question_answer": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_product_question_answer": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__show_returns": {
+    "kind": "list",
+    "fields": [
+      "return_id",
+      "order_id",
+      "product_id",
+      "product_name",
+      "quantity",
+      "deliverer_id",
+      "deliverer_name",
+      "refund_amount",
+      "initiated_at",
+      "returned_at",
+      "confirmation_code"
+    ],
+    "method": "GET"
+  },
+  "amazon__initiate_return": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "return_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__show_return": {
+    "kind": "record",
+    "fields": [
+      "return_id",
+      "order_id",
+      "product_id",
+      "product_name",
+      "quantity",
+      "deliverer_id",
+      "deliverer_name",
+      "refund_amount",
+      "initiated_at",
+      "returned_at",
+      "confirmation_code"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_return_deliverers": {
+    "kind": "list",
+    "fields": [
+      "deliverer_id",
+      "name"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_prime_plans": {
+    "kind": "record",
+    "fields": [
+      "monthly",
+      "yearly"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_prime_subscriptions": {
+    "kind": "list",
+    "fields": [
+      "prime_subscription_id",
+      "start_date",
+      "end_date",
+      "payment_card_digits",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "amazon__subscribe_prime": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "prime_subscription_id"
+    ],
+    "method": "POST"
+  },
+  "amazon__download_prime_subscription_receipt": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_recommended_products": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "seller_id",
+      "product_type",
+      "name",
+      "description",
+      "price",
+      "delivery_days",
+      "inventory_quantity",
+      "weight",
+      "length",
+      "width",
+      "height",
+      "color",
+      "relative_size",
+      "rating",
+      "num_product_reviews",
+      "num_product_questions",
+      "shareable_link",
+      "variations"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_browsing_history": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "seller_id",
+      "product_type",
+      "name",
+      "description",
+      "price",
+      "delivery_days",
+      "inventory_quantity",
+      "weight",
+      "length",
+      "width",
+      "height",
+      "color",
+      "relative_size",
+      "rating",
+      "num_product_reviews",
+      "num_product_questions",
+      "shareable_link",
+      "variations"
+    ],
+    "method": "GET"
+  },
+  "amazon__clear_browsing_history": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__add_product_to_browsing_history": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "amazon__remove_product_from_browsing_history": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "amazon__update_browsing_history_tracking": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "amazon__show_last_product_purchase": {
+    "kind": "record",
+    "fields": [
+      "order_id",
+      "ordered_at",
+      "product_id",
+      "product_name",
+      "product_relative_size",
+      "product_color"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_product_rating_distribution": {
+    "kind": "record",
+    "fields": [
+      "rating",
+      "num_product_reviews",
+      "breakdown"
+    ],
+    "method": "GET"
+  },
+  "amazon__show_product_purchases": {
+    "kind": "list",
+    "fields": [
+      "product_id",
+      "seller_id",
+      "product_type",
+      "name",
+      "description",
+      "price",
+      "delivery_days",
+      "inventory_quantity",
+      "weight",
+      "length",
+      "width",
+      "height",
+      "color",
+      "relative_size",
+      "rating",
+      "num_product_reviews",
+      "num_product_questions",
+      "shareable_link",
+      "variations"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified"
+    ],
+    "method": "GET"
+  },
+  "splitwise__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "splitwise__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "splitwise__search_users": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "email",
+      "direction",
+      "amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_activity": {
+    "kind": "list",
+    "fields": [
+      "record_type",
+      "record_id",
+      "amount",
+      "paid_by.name",
+      "paid_by.email",
+      "owed_by",
+      "description",
+      "group_id",
+      "group_name",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_groups": {
+    "kind": "list",
+    "fields": [
+      "group_id",
+      "name",
+      "description",
+      "created_at",
+      "deleted",
+      "creator.name",
+      "creator.email",
+      "members",
+      "invitation_code"
+    ],
+    "method": "GET"
+  },
+  "splitwise__create_group": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "group_id"
+    ],
+    "method": "POST"
+  },
+  "splitwise__show_group": {
+    "kind": "record",
+    "fields": [
+      "group_id",
+      "name",
+      "description",
+      "created_at",
+      "deleted",
+      "creator.name",
+      "creator.email",
+      "members",
+      "invitation_code"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__undelete_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__add_member_to_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__remove_member_from_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__exit_group": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__regenerate_invitation_code": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "invitation_code"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__accept_group_invitation": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__record_expense": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "expense_id"
+    ],
+    "method": "POST"
+  },
+  "splitwise__download_expense_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "splitwise__attach_expense_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__delete_expense_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__show_expense": {
+    "kind": "record",
+    "fields": [
+      "expense_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "shares",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_expense": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_expense": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_group_expenses": {
+    "kind": "list",
+    "fields": [
+      "expense_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "shares",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_no_group_expenses": {
+    "kind": "list",
+    "fields": [
+      "expense_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "shares",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__undelete_expense": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_expense_comments": {
+    "kind": "list",
+    "fields": [
+      "expense_comment_id",
+      "expense_id",
+      "comment",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "splitwise__post_expense_comment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "expense_comment_id"
+    ],
+    "method": "POST"
+  },
+  "splitwise__show_expense_comment": {
+    "kind": "record",
+    "fields": [
+      "expense_comment_id",
+      "expense_id",
+      "comment",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_expense_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_expense_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__record_payment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_id"
+    ],
+    "method": "POST"
+  },
+  "splitwise__download_payment_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "splitwise__attach_payment_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__delete_payment_receipt_file": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__show_payment": {
+    "kind": "record",
+    "fields": [
+      "payment_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "receiver.name",
+      "receiver.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_payment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_payment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_group_payments": {
+    "kind": "list",
+    "fields": [
+      "payment_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "receiver.name",
+      "receiver.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_no_group_payments": {
+    "kind": "list",
+    "fields": [
+      "payment_id",
+      "group_id",
+      "description",
+      "deleted",
+      "receipt_file_name",
+      "created_at",
+      "creator.name",
+      "creator.email",
+      "payer.name",
+      "payer.email",
+      "receiver.name",
+      "receiver.email",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "splitwise__undelete_payment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_person_balance": {
+    "kind": "record",
+    "fields": [
+      "direction",
+      "total",
+      "breakdown"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_people_balance": {
+    "kind": "record",
+    "fields": [
+      "you_owe_others",
+      "others_owe_you",
+      "breakdown"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_group_balance": {
+    "kind": "list",
+    "fields": [
+      "source.name",
+      "source.email",
+      "source_owes_to_targets.total",
+      "source_owes_to_targets.breakdown",
+      "targets_owe_to_source.total",
+      "targets_owe_to_source.breakdown"
+    ],
+    "method": "GET"
+  },
+  "splitwise__show_groups_balance": {
+    "kind": "record",
+    "fields": [
+      "you_owe_others",
+      "others_owe_you",
+      "breakdown"
+    ],
+    "method": "GET"
+  },
+  "splitwise__settle_up": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "splitwise__show_payment_comments": {
+    "kind": "list",
+    "fields": [
+      "payment_comment_id",
+      "payment_id",
+      "comment",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "splitwise__post_payment_comment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_comment_id"
+    ],
+    "method": "POST"
+  },
+  "splitwise__show_payment_comment": {
+    "kind": "record",
+    "fields": [
+      "payment_comment_id",
+      "payment_id",
+      "comment",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_payment_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__update_payment_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_notifications": {
+    "kind": "list",
+    "fields": [
+      "notification_id",
+      "type",
+      "title",
+      "message",
+      "read",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__mark_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "splitwise__show_notifications_count": {
+    "kind": "record",
+    "fields": [
+      "notifications_count"
+    ],
+    "method": "GET"
+  },
+  "splitwise__delete_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "splitwise__mark_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified",
+      "is_premium"
+    ],
+    "method": "GET"
+  },
+  "spotify__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "spotify__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_genres": {
+    "kind": "list",
+    "fields": [],
+    "method": "GET"
+  },
+  "spotify__search_songs": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "release_date",
+      "genre",
+      "play_count",
+      "rating",
+      "like_count",
+      "review_count",
+      "shareable_link"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_song": {
+    "kind": "record",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "release_date",
+      "genre",
+      "play_count",
+      "rating",
+      "like_count",
+      "review_count",
+      "shareable_link"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_song_privates": {
+    "kind": "record",
+    "fields": [
+      "liked",
+      "reviewed",
+      "in_song_library",
+      "downloaded"
+    ],
+    "method": "GET"
+  },
+  "spotify__like_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__unlike_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_liked_songs": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "liked_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__search_albums": {
+    "kind": "list",
+    "fields": [
+      "album_id",
+      "title",
+      "genre",
+      "artists",
+      "rating",
+      "like_count",
+      "review_count",
+      "release_date",
+      "song_ids"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_album": {
+    "kind": "record",
+    "fields": [
+      "album_id",
+      "title",
+      "genre",
+      "artists",
+      "rating",
+      "like_count",
+      "review_count",
+      "release_date",
+      "shareable_link",
+      "songs"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_album_privates": {
+    "kind": "record",
+    "fields": [
+      "liked",
+      "reviewed",
+      "in_album_library"
+    ],
+    "method": "GET"
+  },
+  "spotify__like_album": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__unlike_album": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_liked_albums": {
+    "kind": "list",
+    "fields": [
+      "album_id",
+      "title",
+      "genre",
+      "artists",
+      "rating",
+      "like_count",
+      "review_count",
+      "release_date",
+      "song_ids",
+      "liked_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_playlist_library": {
+    "kind": "list",
+    "fields": [
+      "playlist_id",
+      "title",
+      "is_public",
+      "rating",
+      "like_count",
+      "review_count",
+      "owner.name",
+      "owner.email",
+      "created_at",
+      "song_ids"
+    ],
+    "method": "GET"
+  },
+  "spotify__search_playlists": {
+    "kind": "list",
+    "fields": [
+      "playlist_id",
+      "title",
+      "is_public",
+      "rating",
+      "like_count",
+      "review_count",
+      "owner.name",
+      "owner.email",
+      "created_at",
+      "song_ids"
+    ],
+    "method": "GET"
+  },
+  "spotify__create_playlist": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "playlist_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_playlist": {
+    "kind": "record",
+    "fields": [
+      "playlist_id",
+      "title",
+      "is_public",
+      "rating",
+      "like_count",
+      "review_count",
+      "owner.name",
+      "owner.email",
+      "created_at",
+      "shareable_link",
+      "songs"
+    ],
+    "method": "GET"
+  },
+  "spotify__delete_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_playlist_privates": {
+    "kind": "record",
+    "fields": [
+      "liked",
+      "reviewed",
+      "in_playlist_library"
+    ],
+    "method": "GET"
+  },
+  "spotify__like_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__unlike_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_liked_playlists": {
+    "kind": "list",
+    "fields": [
+      "playlist_id",
+      "title",
+      "is_public",
+      "rating",
+      "like_count",
+      "review_count",
+      "owner.name",
+      "owner.email",
+      "created_at",
+      "song_ids",
+      "liked_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__search_artists": {
+    "kind": "list",
+    "fields": [
+      "artist_id",
+      "name",
+      "genre",
+      "follower_count",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_artist": {
+    "kind": "record",
+    "fields": [
+      "artist_id",
+      "name",
+      "genre",
+      "follower_count",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_artist_following": {
+    "kind": "record",
+    "fields": [
+      "following"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_song_library": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "added_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__add_song_to_library": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__remove_song_from_library": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_album_library": {
+    "kind": "list",
+    "fields": [
+      "album_id",
+      "title",
+      "genre",
+      "artists",
+      "rating",
+      "like_count",
+      "review_count",
+      "release_date",
+      "song_ids",
+      "added_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__add_album_to_library": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__remove_album_from_library": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__add_song_to_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__remove_song_from_playlist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_downloaded_songs": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "downloaded_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__download_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__remove_downloaded_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_following_artists": {
+    "kind": "list",
+    "fields": [
+      "artist_id",
+      "name",
+      "genre",
+      "follower_count",
+      "created_at",
+      "followed_at"
+    ],
+    "method": "GET"
+  },
+  "spotify__follow_artist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__unfollow_artist": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_song_reviews": {
+    "kind": "list",
+    "fields": [
+      "song_review_id",
+      "song_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__review_song": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "song_review_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_song_review": {
+    "kind": "record",
+    "fields": [
+      "song_review_id",
+      "song_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__delete_song_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_song_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_album_reviews": {
+    "kind": "list",
+    "fields": [
+      "album_review_id",
+      "album_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__review_album": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "album_review_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_album_review": {
+    "kind": "record",
+    "fields": [
+      "album_review_id",
+      "album_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__delete_album_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_album_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_playlist_reviews": {
+    "kind": "list",
+    "fields": [
+      "playlist_review_id",
+      "playlist_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__review_playlist": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "playlist_review_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_playlist_review": {
+    "kind": "record",
+    "fields": [
+      "playlist_review_id",
+      "playlist_id",
+      "rating",
+      "title",
+      "text",
+      "created_at",
+      "user.name",
+      "user.email"
+    ],
+    "method": "GET"
+  },
+  "spotify__delete_playlist_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_playlist_review": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_payment_cards": {
+    "kind": "list",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "spotify__add_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_card_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_payment_card": {
+    "kind": "record",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "spotify__delete_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__update_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "spotify__show_current_song": {
+    "kind": "record",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "played_seconds",
+      "is_playing",
+      "is_looping"
+    ],
+    "method": "GET"
+  },
+  "spotify__play_music": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "song_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__pause_music": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__previous_song": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "song_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__next_song": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "song_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__move_song_in_queue": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__seek_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__loop_song": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__shuffle_song_queue": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_song_queue": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists",
+      "position",
+      "is_playing",
+      "is_current"
+    ],
+    "method": "GET"
+  },
+  "spotify__add_to_queue": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__clear_song_queue": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__remove_song_from_queue": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "spotify__show_volume": {
+    "kind": "record",
+    "fields": [
+      "volume"
+    ],
+    "method": "GET"
+  },
+  "spotify__set_volume": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "spotify__show_recommendations": {
+    "kind": "list",
+    "fields": [
+      "song_id",
+      "title",
+      "album_id",
+      "album_title",
+      "duration",
+      "artists"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_premium_plans": {
+    "kind": "record",
+    "fields": [
+      "monthly",
+      "yearly"
+    ],
+    "method": "GET"
+  },
+  "spotify__show_premium_subscriptions": {
+    "kind": "list",
+    "fields": [
+      "premium_subscription_id",
+      "start_date",
+      "end_date",
+      "payment_card_digits",
+      "paid_amount"
+    ],
+    "method": "GET"
+  },
+  "spotify__subscribe_premium": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "premium_subscription_id"
+    ],
+    "method": "POST"
+  },
+  "spotify__download_premium_subscription_receipt": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "spotify__search_users": {
+    "kind": "list",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "status"
+    ],
+    "method": "GET"
+  },
+  "gmail__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "gmail__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "gmail__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "gmail__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "status"
+    ],
+    "method": "GET"
+  },
+  "gmail__search_users": {
+    "kind": "list",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "status"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_inbox_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_outbox_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_archived_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_spam_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_category_sizes": {
+    "kind": "record",
+    "fields": [
+      "inbox",
+      "outbox",
+      "snoozed",
+      "starred",
+      "archived",
+      "spam",
+      "unscheduled_drafts",
+      "scheduled_drafts"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_thread": {
+    "kind": "record",
+    "fields": [
+      "email_thread_id",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "emails",
+      "drafts"
+    ],
+    "method": "GET"
+  },
+  "gmail__delete_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "gmail__show_email": {
+    "kind": "record",
+    "fields": [
+      "email_id",
+      "subject",
+      "body",
+      "response_to_email_id",
+      "created_at",
+      "sender.name",
+      "sender.email",
+      "recipients",
+      "attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__label_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__unlabel_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_read": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_unread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_archived": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_unarchived": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_spam": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_not_spam": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_starred": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__mark_thread_unstarred": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__delete_email_in_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "gmail__send_email": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sent_email_thread_id",
+      "sent_email_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__reply_to_email": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sent_email_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__forward_email_from_thread": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sent_email_thread_id",
+      "sent_email_id",
+      "draft_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__forward_email_thread": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sent_email_thread_id",
+      "sent_email_id",
+      "draft_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__show_drafts": {
+    "kind": "list",
+    "fields": [
+      "draft_id",
+      "subject",
+      "body",
+      "belongs_to_email_thread_id",
+      "response_to_email_id",
+      "scheduled_send_at",
+      "created_at",
+      "updated_at",
+      "recipients",
+      "attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__create_draft": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "draft_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__show_draft": {
+    "kind": "record",
+    "fields": [
+      "draft_id",
+      "subject",
+      "body",
+      "belongs_to_email_thread_id",
+      "response_to_email_id",
+      "scheduled_send_at",
+      "created_at",
+      "updated_at",
+      "recipients",
+      "attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__delete_draft": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "gmail__update_draft": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "gmail__send_email_from_draft": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "sent_email_thread_id",
+      "sent_email_id"
+    ],
+    "method": "POST"
+  },
+  "gmail__download_attachment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "gmail__upload_attachments_to_draft": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "attachments"
+    ],
+    "method": "POST"
+  },
+  "gmail__remove_attachment_from_draft": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "gmail__set_status": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__search_labels": {
+    "kind": "list",
+    "fields": [],
+    "method": "GET"
+  },
+  "gmail__show_snoozed_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__show_starred_threads": {
+    "kind": "list",
+    "fields": [
+      "email_thread_id",
+      "email_ids",
+      "draft_ids",
+      "incoming",
+      "outgoing",
+      "read",
+      "label",
+      "snoozed_until",
+      "starred",
+      "archived",
+      "spam",
+      "created_at",
+      "updated_at",
+      "subject",
+      "participants",
+      "preview",
+      "has_attachments"
+    ],
+    "method": "GET"
+  },
+  "gmail__snooze_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "gmail__unsnooze_thread": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "api_docs__show_app_descriptions": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "description"
+    ],
+    "method": "GET"
+  },
+  "api_docs__show_api_descriptions": {
+    "kind": "list",
+    "fields": [
+      "name",
+      "description"
+    ],
+    "method": "GET"
+  },
+  "api_docs__show_api_doc": {
+    "kind": "record",
+    "fields": [
+      "app_name",
+      "api_name",
+      "path",
+      "method",
+      "description",
+      "parameters",
+      "response_schemas.success",
+      "response_schemas.failure"
+    ],
+    "method": "GET"
+  },
+  "api_docs__search_api_docs": {
+    "kind": "list",
+    "fields": [
+      "app_name",
+      "api_name",
+      "path",
+      "method",
+      "description",
+      "parameters",
+      "response_schemas.success",
+      "response_schemas.failure"
+    ],
+    "method": "GET"
+  },
+  "simple_note__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified"
+    ],
+    "method": "GET"
+  },
+  "simple_note__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "simple_note__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "simple_note__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "simple_note__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "simple_note__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "simple_note__search_notes": {
+    "kind": "list",
+    "fields": [
+      "note_id",
+      "title",
+      "tags",
+      "created_at",
+      "updated_at",
+      "pinned"
+    ],
+    "method": "GET"
+  },
+  "simple_note__create_note": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "note_id"
+    ],
+    "method": "POST"
+  },
+  "simple_note__show_note": {
+    "kind": "record",
+    "fields": [
+      "note_id",
+      "title",
+      "content",
+      "tags",
+      "created_at",
+      "updated_at",
+      "pinned"
+    ],
+    "method": "GET"
+  },
+  "simple_note__delete_note": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "simple_note__update_note": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "simple_note__add_content_to_note": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "last_logged_in",
+      "verified",
+      "venmo_balance",
+      "friend_count"
+    ],
+    "method": "GET"
+  },
+  "venmo__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "venmo__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__send_verification_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__verify_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "friends_since"
+    ],
+    "method": "GET"
+  },
+  "venmo__search_users": {
+    "kind": "list",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "friends_since"
+    ],
+    "method": "GET"
+  },
+  "venmo__search_friends": {
+    "kind": "list",
+    "fields": [
+      "first_name",
+      "last_name",
+      "email",
+      "registered_at",
+      "friends_since"
+    ],
+    "method": "GET"
+  },
+  "venmo__add_friend": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__remove_friend": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__show_venmo_balance": {
+    "kind": "record",
+    "fields": [
+      "venmo_balance"
+    ],
+    "method": "GET"
+  },
+  "venmo__add_to_venmo_balance": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "bank_transfer_id"
+    ],
+    "method": "POST"
+  },
+  "venmo__withdraw_from_venmo_balance": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "bank_transfer_id"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__show_bank_transfer_history": {
+    "kind": "list",
+    "fields": [
+      "bank_transfer_id",
+      "transfer_type",
+      "amount",
+      "payment_card_digits",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "venmo__download_bank_transfer_receipt": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "venmo__show_transaction": {
+    "kind": "record",
+    "fields": [
+      "transaction_id",
+      "amount",
+      "description",
+      "created_at",
+      "updated_at",
+      "private",
+      "like_count",
+      "payment_card_digits",
+      "comment_count",
+      "sender.name",
+      "sender.email",
+      "receiver.name",
+      "receiver.email",
+      "liked"
+    ],
+    "method": "GET"
+  },
+  "venmo__update_transaction": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__show_transactions": {
+    "kind": "list",
+    "fields": [
+      "transaction_id",
+      "amount",
+      "description",
+      "created_at",
+      "updated_at",
+      "private",
+      "like_count",
+      "payment_card_digits",
+      "comment_count",
+      "sender.name",
+      "sender.email",
+      "receiver.name",
+      "receiver.email",
+      "liked"
+    ],
+    "method": "GET"
+  },
+  "venmo__create_transaction": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "transaction_id"
+    ],
+    "method": "POST"
+  },
+  "venmo__download_transaction_receipt": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "file_path"
+    ],
+    "method": "GET"
+  },
+  "venmo__like_transaction": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__unlike_transaction": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__show_transaction_comments": {
+    "kind": "list",
+    "fields": [
+      "transaction_id",
+      "comment",
+      "created_at",
+      "like_count",
+      "comment_id",
+      "user.name",
+      "user.email",
+      "liked"
+    ],
+    "method": "GET"
+  },
+  "venmo__create_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "comment_id"
+    ],
+    "method": "POST"
+  },
+  "venmo__show_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "transaction_id",
+      "comment",
+      "created_at",
+      "like_count",
+      "comment_id",
+      "user.name",
+      "user.email",
+      "liked"
+    ],
+    "method": "GET"
+  },
+  "venmo__delete_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__update_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__like_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__unlike_transaction_comment": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__show_payment_card": {
+    "kind": "record",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "venmo__delete_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__update_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__show_payment_cards": {
+    "kind": "list",
+    "fields": [
+      "payment_card_id",
+      "card_name",
+      "owner_name",
+      "card_number",
+      "expiry_year",
+      "expiry_month",
+      "cvv_number"
+    ],
+    "method": "GET"
+  },
+  "venmo__add_payment_card": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_card_id"
+    ],
+    "method": "POST"
+  },
+  "venmo__show_received_payment_requests": {
+    "kind": "list",
+    "fields": [
+      "payment_request_id",
+      "amount",
+      "description",
+      "created_at",
+      "updated_at",
+      "approved_at",
+      "denied_at",
+      "private",
+      "sender.name",
+      "sender.email",
+      "receiver.name",
+      "receiver.email"
+    ],
+    "method": "GET"
+  },
+  "venmo__show_sent_payment_requests": {
+    "kind": "list",
+    "fields": [
+      "payment_request_id",
+      "amount",
+      "description",
+      "created_at",
+      "updated_at",
+      "approved_at",
+      "denied_at",
+      "private",
+      "sender.name",
+      "sender.email",
+      "receiver.name",
+      "receiver.email"
+    ],
+    "method": "GET"
+  },
+  "venmo__create_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "payment_request_id"
+    ],
+    "method": "POST"
+  },
+  "venmo__delete_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__update_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__approve_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__deny_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__remind_payment_request": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "venmo__show_social_feed": {
+    "kind": "list",
+    "fields": [
+      "transaction_id",
+      "amount",
+      "description",
+      "created_at",
+      "updated_at",
+      "private",
+      "like_count",
+      "comment_count",
+      "sender.name",
+      "sender.email",
+      "receiver.name",
+      "receiver.email"
+    ],
+    "method": "GET"
+  },
+  "venmo__show_notifications": {
+    "kind": "list",
+    "fields": [
+      "notification_id",
+      "type",
+      "title",
+      "message",
+      "read",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "venmo__delete_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__mark_notifications": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "venmo__show_notifications_count": {
+    "kind": "record",
+    "fields": [
+      "notifications_count"
+    ],
+    "method": "GET"
+  },
+  "venmo__delete_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "venmo__mark_notification": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "phone__show_account": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "phone_number",
+      "registered_at",
+      "last_logged_in"
+    ],
+    "method": "GET"
+  },
+  "phone__signup": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "phone__delete_account": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "phone__update_account_name": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "phone__login": {
+    "kind": "record",
+    "fields": [
+      "access_token",
+      "token_type"
+    ],
+    "method": "POST"
+  },
+  "phone__logout": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "phone__send_password_reset_code": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "phone__reset_password": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "POST"
+  },
+  "phone__show_profile": {
+    "kind": "record",
+    "fields": [
+      "first_name",
+      "last_name",
+      "phone_number",
+      "registered_at"
+    ],
+    "method": "GET"
+  },
+  "phone__show_contact_relationships": {
+    "kind": "list",
+    "fields": [],
+    "method": "GET"
+  },
+  "phone__search_contacts": {
+    "kind": "list",
+    "fields": [
+      "contact_id",
+      "first_name",
+      "last_name",
+      "email",
+      "phone_number",
+      "relationships",
+      "birthday",
+      "home_address",
+      "work_address",
+      "created_at"
+    ],
+    "method": "GET"
+  },
+  "phone__add_contact": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "contact_id"
+    ],
+    "method": "POST"
+  },
+  "phone__delete_contact": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "phone__update_contact": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "phone__show_text_message_window": {
+    "kind": "list",
+    "fields": [
+      "text_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__search_text_messages": {
+    "kind": "list",
+    "fields": [
+      "text_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__show_text_message": {
+    "kind": "record",
+    "fields": [
+      "text_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__delete_text_message": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "phone__send_text_message": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "text_message_id"
+    ],
+    "method": "POST"
+  },
+  "phone__show_alarms": {
+    "kind": "list",
+    "fields": [
+      "alarm_id",
+      "time",
+      "repeat_days",
+      "label",
+      "enabled",
+      "snooze_minutes",
+      "vibration",
+      "created_at",
+      "user.name",
+      "user.phone_number"
+    ],
+    "method": "GET"
+  },
+  "phone__create_alarm": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "alarm_id"
+    ],
+    "method": "POST"
+  },
+  "phone__show_alarm": {
+    "kind": "record",
+    "fields": [
+      "alarm_id",
+      "time",
+      "repeat_days",
+      "label",
+      "enabled",
+      "snooze_minutes",
+      "vibration",
+      "created_at",
+      "user.name",
+      "user.phone_number"
+    ],
+    "method": "GET"
+  },
+  "phone__delete_alarm": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "phone__update_alarm": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "PATCH"
+  },
+  "phone__show_voice_message_window": {
+    "kind": "list",
+    "fields": [
+      "voice_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__search_voice_messages": {
+    "kind": "list",
+    "fields": [
+      "voice_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__show_voice_message": {
+    "kind": "record",
+    "fields": [
+      "voice_message_id",
+      "sender.contact_id",
+      "sender.name",
+      "sender.phone_number",
+      "receiver.contact_id",
+      "receiver.name",
+      "receiver.phone_number",
+      "message",
+      "sent_at"
+    ],
+    "method": "GET"
+  },
+  "phone__delete_voice_message": {
+    "kind": "record",
+    "fields": [
+      "message"
+    ],
+    "method": "DELETE"
+  },
+  "phone__send_voice_message": {
+    "kind": "record",
+    "fields": [
+      "message",
+      "voice_message_id"
+    ],
+    "method": "POST"
+  },
+  "phone__get_current_date_and_time": {
+    "kind": "record",
+    "fields": [
+      "date",
+      "time"
+    ],
+    "method": "GET"
+  }
+}

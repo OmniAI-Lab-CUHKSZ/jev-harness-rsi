@@ -4,24 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jev-harness-rsi"
-version = "0.2.4.post1"
-description = "Offline evolution of a shared Jev decision and generation harness for AppWorld"
+version = "0.3.0"
+description = "Trace-driven optimization of the Jev AppWorld harness"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
-
-[project.scripts]
-jev-appworld = "jev_harness.cli:main"
+sol = ["openai>=1.70"]
 
 [tool.setuptools]
+package-dir = {"" = "deployment/src"}
 packages = ["jev_harness"]
-py-modules = ["formal_run", "phase1_run"]
-
-[tool.setuptools.package-data]
-jev_harness = ["resources/*.json"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["appworld_jev"]
+pythonpath = ["appworld_jev", "deployment/src"]
