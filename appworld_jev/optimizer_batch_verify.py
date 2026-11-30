@@ -5,7 +5,7 @@ import re
 from copy import deepcopy
 
 from optimizer_campaign import check_pairs, pair_key, retain_successes, successes, token_sum
-from optimizer_evidence import ExecutionEvidence
+from optimizer_evidence import CONTROL_EVENTS, ExecutionEvidence
 from optimizer_impact import impacts
 from optimizer_local_checks import CHECK_INSTRUCTIONS, evaluate_checks, normalize_checks, observed_failure
 from optimizer_review import anchors, declared_defaults, measured_span, trace_events, trajectory
@@ -166,7 +166,7 @@ def evidence_at(index, timeline, lines, words, budget):
 
 def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, parent_row=None,
                  mechanism=None, events=(), checks=(), parent_evidence=None, candidate_evidence=None,
-                 semantic_judge=None):
+                 semantic_judge=None, replay=None):
     file = out / ("sol_judgment.json" if semantic_judge is not None else "judgment.json")
     if file.is_file():
         return read(file)
@@ -175,9 +175,14 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
     old = parent_evidence if parent_evidence is not None else ExecutionEvidence(())
     new = candidate_evidence if candidate_evidence is not None else ExecutionEvidence(events)
     old_sites = [n for n in old.events if finding["start"] <= n <= finding["end"]]
+    receipt_events = {"api", "native_effect", "native_observation", "program_run"}
+    control_site = (not any(old.events[n]["event"] in receipt_events for n in old_sites)
+                    and any(old.events[n]["event"] in CONTROL_EVENTS or
+                            old.events[n]["event"] == "model" and old.events[n].get("operation") == "decide"
+                            for n in old_sites))
     signatures = {signature for n in old_sites if (signature := old.signature(n))}
-    outcomes = [r for r in new_timeline if r[1] in {"api", "native_effect", "native_observation", "program_run",
-                                                      "work_state", "execution_error", "summary"}]
+    witness_events = receipt_events | CONTROL_EVENTS if control_site else receipt_events
+    outcomes = [r for r in new_timeline if r[1] in witness_events | {"work_state", "execution_error", "summary"}]
     def relevance(r):
         terms = set(re.findall(r"[a-z0-9_]{3,}", json.dumps(r[2], ensure_ascii=False).lower()))
         return len(words & terms), r[1] in {"native_effect", "native_observation", "program_run"}
@@ -202,6 +207,12 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
         evidence["selected_mechanism"] = mechanism
     if checks:
         evidence["mechanical_checks"] = checks
+    replay_step = None
+    if replay:
+        at_fault = finding["start"] <= replay["parent_line"] <= finding["end"]
+        evidence["same_prefix_replay"] = {**replay, "at_cited_site": at_fault}
+        evidence["replay_note"] = ("Candidate steps were executed locally on the recorded prefix. "
+                                   "The next checkpoint has no new model or tool response.")
     if parent_row is not None:
         evidence.update(parent_official_checks=official_check_summary(parent_row),
                         candidate_official_checks=official_check_summary(row))
@@ -223,12 +234,19 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
         decision = semantic_judge.judge({**request, "options": options}, out, unknown=1,
                                         lookup=trace_reader(old, new), read_help=TRACE_READS)
         index, witness = decision["index"], decision.get("witness_line")
-        event = new.events.get(witness, {}) if type(witness) is int else {}
-        if index == 2 and (event.get("node") == "session" or event.get("event") not in {
-                "api", "native_observation", "native_effect", "program_run"}):
-            decision = {**decision, "invalid_witness": witness, "index": 1}
-            index = 1
-        if index == 2 and witness not in facts:
+        replay_step = decision.get("witness_replay_step")
+        if index == 2:
+            if replay_step is not None:
+                steps = replay["candidate_steps"] if replay and at_fault and control_site else ()
+                valid = (type(replay_step) is int and 1 <= replay_step <= len(steps)
+                         and steps[replay_step - 1]["event"] in CONTROL_EVENTS)
+            else:
+                event = new.events.get(witness, {}) if type(witness) is int else {}
+                valid = event.get("node") != "session" and event.get("event") in witness_events
+            if not valid:
+                decision = {**decision, "invalid_witness": replay_step if replay_step is not None else witness, "index": 1}
+                index = 1
+        if index == 2 and replay_step is None and witness not in facts:
             result_evidence["candidate_windows"][str(witness)] = new.describe(witness, words)
     else:
         decision = runner.judge(request, out)
@@ -237,8 +255,10 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
             raise ValueError("Invalid Jev defect verdict")
         witness = list(facts)[index-2] if index >= 2 else None
     result = {"finding": finding["id"], "verdict": ("still_present", "unresolved")[index] if index < 2 else "resolved",
-              "witness_line": witness if index >= 2 else None,
+              "witness_line": witness if index >= 2 and replay_step is None else None,
               "options": options, "evidence": result_evidence, "judge": decision}
+    if index == 2 and replay_step is not None:
+        result["witness_replay_step"] = replay_step
     save(file, result)
     return result
 
@@ -409,19 +429,31 @@ class BatchWorkflow:
             result["evidence_note"] = ("Statuses describe the latest trial. Attach an unchanged_evidence "
                                        "reference in reads to reopen its details.")
         if previous and "finding_verdicts" in result:
-            summary_fields = ("verdict", "witness_line", "verification", "judgment_reused", "parent", "candidate")
+            summary_fields = ("verdict", "witness_line", "witness_replay_step", "verification", "judgment_reused",
+                              "parent", "candidate", "same_prefix_replay")
+            check_fields = {"kind", "tool", "operation_line", "call_line", "receipt_line", "passed",
+                            "expected_keys", "observed_keys", "missing_keys", "extra_keys"}
 
             def proof(verdict):
                 return {k: v for k, v in verdict.items() if k != "judgment_reused"}
 
-            result["finding_verdicts"] = {
-                key: ({**{k: verdict[k] for k in summary_fields if k in verdict},
-                       "unchanged_evidence": {**reference, "section": "finding_verdicts", "entry": key}}
-                      if verdict["verdict"] in {"resolved", "saved", "preserved"}
-                      and not verdict.keys() <= set(summary_fields)
-                      and equal(proof(verdict), proof(before.get("finding_verdicts", {}).get(key, {}))) else verdict)
-                for key, verdict in result["finding_verdicts"].items()
-            }
+            verdicts = dict(evidence["finding_verdicts"])
+            for key, verdict in evidence["finding_verdicts"].items():
+                if (verdict["verdict"] in {"resolved", "saved", "preserved"} and not verdict.keys() <= set(summary_fields)
+                        and equal(proof(verdict), proof(before.get("finding_verdicts", {}).get(key, {})))):
+                    brief = {k: verdict[k] for k in summary_fields if k in verdict}
+                    for name in ("parent_checks", "observed_checks"):
+                        if name in verdict:
+                            brief[name] = [{k: v for k, v in check.items() if k in check_fields}
+                                           for check in verdict[name]]
+                    brief["unchanged_evidence"] = {**reference, "section": "finding_verdicts", "entry": key}
+                    verdicts[key] = brief
+            result["finding_verdicts"] = verdicts
+        if "impact" in result:
+            def summarize_impact(entry):
+                return {k: summarize_impact(v) if k == "first_parent_difference" else v
+                        for k, v in entry.items() if k != "replay"}
+            result["impact"] = {task: summarize_impact(entry) for task, entry in result["impact"].items()}
         if "target_results" in result:
             efficiency = self.efficiency
             # Keep unrelated episode errors out of repair feedback; the full record stays readable.
@@ -482,7 +514,8 @@ class BatchWorkflow:
                     verdict = "saved" if saved else "no_verified_saving"
                 return {"verdict": verdict, "parent": sides[0], "candidate": sides[1]}
             if impact[task]["reuse"] and impact[task].get("reference") != "previous_draft":
-                return {"verdict": "still_present", "reason": "complete trajectory unchanged"}
+                return {"verdict": "still_present", "reason": "complete trajectory unchanged",
+                        "parent_excerpt": snippet(trajectory(original), finding["start"], finding["end"], 1000)}
             return self.verify_defect(finding, focus, lane, current[task], rows[task],
                                       original, revised, defaults, out, impact[task])
 
@@ -522,9 +555,12 @@ class BatchWorkflow:
 
     def verify_defect(self, finding, focus, lane, parent_row, row, original, revised, defaults, out, impact):
         key = finding["id"]
-        specs = focus.get("public_checks", {}).get(key, {}).get("checks")
+        declared = focus.get("public_checks", {}).get(key, {})
+        specs = declared.get("checks")
+        replay = impact.get("first_parent_difference", impact).get("replay")
         official = official_check_summary(row) if specs else {}
-        scope = json.dumps([specs, {s["tool"]: defaults.get(s["tool"], {}) for s in specs or [] if "tool" in s}, official],
+        scope = json.dumps([specs, {s["tool"]: defaults.get(s["tool"], {}) for s in specs or [] if "tool" in s},
+                            official, replay],
                            sort_keys=True)
         cache_key = (key, parent_row["folder"], row["folder"], row["seed"])
         cached = self.trace_verdicts.get(cache_key)
@@ -534,7 +570,7 @@ class BatchWorkflow:
         observed = []
         indexed = ExecutionEvidence(revised)
         if specs:
-            observed = evaluate_checks(specs, None, defaults, official, evidence=indexed)
+            observed = evaluate_checks(specs, None, defaults, official, evidence=indexed, replay=replay)
             if any(check["passed"] is False for check in observed):
                 status = "still_present"
             elif all(check["passed"] for check in observed):
@@ -542,19 +578,30 @@ class BatchWorkflow:
             else:
                 status = None
             if status:
-                result = {"verdict": status, "verification": "program", "observed_checks": observed}
+                result = {"verdict": status, "verification": "program", "observed_checks": observed,
+                          "parent_checks": declared.get("parent", [])}
+                if replay and any("transition" in spec for spec in specs):
+                    result["same_prefix_replay"] = replay
                 self.trace_verdicts[cache_key] = (scope, result)
                 return result
         verdict = local_defect(finding, row, trajectory(original), trajectory(revised), lane,
                                out / "findings" / key.replace("/", "_"), parent_row=parent_row,
                                mechanism=focus.get("focus"), checks=observed, parent_evidence=ExecutionEvidence(original),
-                               candidate_evidence=indexed, semantic_judge=getattr(lane, "semantic_judge", None))
+                               candidate_evidence=indexed, semantic_judge=getattr(lane, "semantic_judge", None),
+                               replay=replay)
         compact = {k: verdict[k] for k in ("verdict", "witness_line", "judge")}
+        if "same_prefix_replay" in verdict["evidence"]:
+            compact["same_prefix_replay"] = verdict["evidence"]["same_prefix_replay"]
+        if "witness_replay_step" in verdict:
+            compact["witness_replay_step"] = verdict["witness_replay_step"]
+        if observed:
+            compact["observed_checks"] = observed
+            compact["parent_checks"] = declared.get("parent", [])
         windows = verdict["evidence"]["candidate_windows"]
         line = verdict["witness_line"]
         if line is not None:
             compact["observed"] = windows.get(str(line), windows.get(line))
-        else:
+        elif "witness_replay_step" not in compact:
             compact["candidate_receipts"] = windows
             compact["candidate_lines"] = list(windows)
             if observed:

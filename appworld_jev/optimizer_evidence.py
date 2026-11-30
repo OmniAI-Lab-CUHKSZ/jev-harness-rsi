@@ -70,6 +70,32 @@ def numeric_order(records, columns):
     return facts
 
 
+CONTROL_EVENTS = {"jev_choice", "handoff"}
+STEP_FIELDS = {"event", "stage", "goal", "selected", "option_count", "label", "tool", "reason", "failed"}
+
+
+def public_step(kind, data, response=None):
+    """Summarize a replay checkpoint without prompts, generated code or session inputs."""
+    step = {"event": kind}
+    for key in ("stage", "goal", "selected", "option_count", "label", "tool", "reason",
+                "source", "ref", "complete", "program", "count", "done", "error"):
+        if key in data:
+            step[key] = compact_value(data[key], 360)
+    if kind == "decide":
+        options = data.get("options") or []
+        step["option_count"] = len(options)
+        step["question"] = compact_value(data.get("question"), 240)
+        step["options"] = compact_value(options, 420)
+    if kind == "call":
+        step["tool"] = data["app"] + "__" + data["api"]
+        step["arguments"] = compact_value(data.get("arguments", {}), 400)
+    if response is not None and kind in {"decide", "generate"}:
+        step["failed"] = bool(response.get("error"))
+        if step["failed"]:
+            step["error"] = compact_value(response["error"], 360)
+    return step
+
+
 class ExecutionEvidence:
     def __init__(self, events):
         events = tuple(events)

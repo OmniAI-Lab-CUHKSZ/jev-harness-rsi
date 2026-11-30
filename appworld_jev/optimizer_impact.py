@@ -4,9 +4,25 @@ import json
 import sys
 from pathlib import Path
 
+from optimizer_evidence import public_step
 from optimizer_retention import IMPACT_EVENTS, IO, MODEL, cursor, equal, version_stream
 from optimizer_sol import save
 from optimizer_tools import read
+
+
+def observe_divergence(line, expected, args, answer, frame, advance):
+    steps = []
+    while frame[0] in IMPACT_EVENTS and len(steps) < 5:
+        steps.append(public_step(frame[0], frame[1]))
+        # A trace event needs no reply. Stop before a new request would need an unrecorded reply.
+        frame = advance(None)
+    evidence = {"parent_line": line, "parent": public_step(expected, args, answer), "candidate_steps": steps}
+    if frame[0] not in IMPACT_EVENTS:
+        from jev_harness.schema_tools import public_value
+
+        kind, data, _ = frame
+        evidence["next_checkpoint"] = public_step(kind, public_value(data) if kind in IO else data)
+    return evidence
 
 
 def impact_case(stream, row, functions):
@@ -45,7 +61,8 @@ def impact_case(stream, row, functions):
                 return {"reuse": False, "line": line, "reason": "public recording lacks complete inputs"}
             if kind != expected or not equal(actual, args):
                 return {"reuse": False, "line": line, "reason": "different request or observable effect",
-                        "recorded": expected, "candidate": kind}
+                        "recorded": expected, "candidate": kind,
+                        "replay": observe_divergence(line, expected, args, answer, frame, advance)}
             if kind in MODEL and answer.get("error"):
                 return {"reuse": False, "line": line, "reason": "recorded inference unavailable"}
             frame = advance(answer)
@@ -60,7 +77,12 @@ def impact_case(stream, row, functions):
 def impacts(root, archive, version, rows, out, *, previous=None):
     file = out / "impact.json"
     decisions = read(file) if file.is_file() else {}
-    todo = {t: r for t, r in rows.items() if t not in decisions}
+    def missing_replay(task):
+        existing = decisions.get(task, {})
+        parent = existing.get("first_parent_difference", existing)
+        return "recorded" in parent and "replay" not in parent
+
+    todo = {t: r for t, r in rows.items() if t not in decisions or missing_replay(t)}
     previous = previous or {}
     if todo:
         if str(archive / "deployment/src") not in sys.path:

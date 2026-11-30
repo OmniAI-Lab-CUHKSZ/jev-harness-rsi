@@ -212,6 +212,57 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(payload["supplement"][0]["evidence"]["rows"], [{"score": 9}])
         self.assertEqual((verdict["judge"]["calls"], verdict["judge"]["input_tokens"]), (2, 23))
 
+    def test_replayed_transition_has_an_anchored_mechanical_verdict_and_direct_evidence(self):
+        from optimizer_evidence import ExecutionEvidence
+        from optimizer_impact import observe_divergence
+
+        w = self.workflow({"A": ["rejected decision request"]})
+        finding = w.findings["A/1"]
+        request = {"question": "Which route?", "options": ["Fallback"]}
+        response = {"error": "request rejected for a single option"}
+        original = [(1, {"event": "model", "operation": "decide", "request": request, "response": response})]
+        future = iter([("handoff", {"reason": "fallback"}, None), ("generate", {"prompt": "unused"}, None)])
+        choice = ("jev_choice", {"stage": "route", "option_count": 1, "selected": "gap"}, None)
+        replay = observe_divergence(1, "decide", request, response, choice, lambda _: next(future))
+        check = {"transition": {
+            "parent_at": 1, "before": {"event": "decide", "option_count": 1, "failed": True},
+            "after": [{"event": "jev_choice", "stage": "route", "selected": "gap"}, {"event": "handoff"}],
+            "next": {"event": "generate"},
+        }}
+        ready = w.prepare_check(finding, [check], ExecutionEvidence(original), {})
+        lane = Mock()
+        impact = {"reuse": False, "first_parent_difference": {"replay": replay}}
+        verdict = w.verify_defect(finding, {"public_checks": {"A/1": ready}}, lane, row("A"), row("A"),
+                                  original, [], {}, self.root, impact)
+        self.assertEqual((verdict["verdict"], verdict["verification"]), ("resolved", "program"))
+        self.assertIs(verdict["parent_checks"][0]["passed"], False)
+        self.assertEqual(verdict["same_prefix_replay"]["next_checkpoint"], {"event": "generate"})
+        lane.semantic_judge.judge.assert_not_called()
+        previous = {"finding_verdicts": {"A/1": verdict}}
+        feedback = w.feedback_for_sol(previous, (1, previous))
+        self.assertEqual(feedback["finding_verdicts"]["A/1"]["same_prefix_replay"], replay)
+        stopped = {**replay, "next_checkpoint": {"event": "end"}}
+        result = evaluate_checks(ready["checks"], None, {}, {}, replay=stopped)
+        self.assertIsNone(result[0]["passed"])
+
+    def test_sol_can_cite_executed_replay_steps_only_at_the_cited_site(self):
+        from optimizer_evidence import ExecutionEvidence
+
+        finding = dict(id="A/1", start=4, end=4, cause="wrong route", expected="take fallback")
+        old = ExecutionEvidence([(4, {"event": "model", "operation": "decide",
+                                       "request": {"options": ["Fallback"]}, "response": {"error": "Rejected"}})])
+        for line, step, expected in ((4, 1, "resolved"), (3, 1, "unresolved"), (4, 2, "unresolved")):
+            with self.subTest(line=line, step=step):
+                provider = Mock()
+                provider.generate.return_value = (json.dumps({"action": "decide", "index": 2,
+                    "reason": "candidate entered fallback", "witness_replay_step": step}), 10, 2)
+                replay = {"parent_line": line, "parent": {"event": "decide"},
+                          "candidate_steps": [{"event": "handoff"}], "next_checkpoint": {"event": "call"}}
+                verdict = local_defect(finding, row("A"), [], [], None, self.root / f"{line}-{step}",
+                                       parent_evidence=old, semantic_judge=SolJudge(provider), replay=replay)
+                self.assertEqual(verdict["verdict"], expected)
+                self.assertEqual(verdict["evidence"]["same_prefix_replay"]["parent_line"], line)
+
     @patch("optimizer_batch_verify.trace_events")
     @patch("optimizer_batch_verify.target_execution_feedback", return_value={})
     @patch("optimizer_batch_verify.sampled_rows")

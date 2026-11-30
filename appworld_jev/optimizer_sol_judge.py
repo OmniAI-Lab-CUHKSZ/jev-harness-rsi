@@ -23,7 +23,10 @@ the cited defect. For an old success, judge the first observed difference and th
 available there. A later outcome cannot be inferred from a changed menu.
 
 Return {"action":"decide","index":0,"reason":"short explanation citing public lines, refs, or named facts"}.
-For a corrected repair also return "witness_line": an actual candidate operation or receipt line.
+For a corrected repair return "witness_line": an actual candidate operation, control step or receipt line.
+For a local control failure, a replay at the cited site may instead prove the corrected choice or handoff.
+Use "witness_replay_step" with the one-based index in candidate_steps. A next checkpoint is a pending
+request or termination. Use actual receipts to establish tool results and writes.
 If evidence could settle the question and a read interface is provided, return
 {"action":"inspect","reads":[...]} using the supplied interface. Prefer the missing decisive detail.
 Use the insufficient-evidence option if it remains unavailable. Return one JSON object."""
@@ -83,6 +86,8 @@ class SolJudge:
             if (reply.get("action") == "decide" and type(index) is int and 0 <= index < len(request["options"])
                     and isinstance(reply.get("reason"), str) and reply["reason"].strip()):
                 decision = {"index": index, "reason": reply["reason"], "witness_line": reply.get("witness_line")}
+                if "witness_replay_step" in reply:
+                    decision["witness_replay_step"] = reply["witness_replay_step"]
                 break
             if lookup and turn == 1 and reply.get("action") == "inspect" and isinstance(reply.get("reads"), list):
                 for item in reply["reads"][:4]:

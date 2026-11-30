@@ -1,6 +1,7 @@
 """Check a repair at cited public calls and receipts, independent of whole-task success."""
 
-from optimizer_evidence import ExecutionEvidence, field_at, public_operations as index_operations
+from optimizer_evidence import (CONTROL_EVENTS, STEP_FIELDS, ExecutionEvidence, field_at,
+                                public_operations as index_operations, public_step)
 from optimizer_receipt_checks import check_coverage, validate_coverage
 from optimizer_retention import equal
 from optimizer_tools import compact_value
@@ -39,14 +40,65 @@ Receipt occurrence defaults to the first. Use an ordinal or all when appropriate
 when actual use matters, e.g. {"keys":["id"],"used_by":{"args":{"op":"sum","field":"amount"}}}.
 Specify only identifying arguments that should hold on both paths, regardless of unrelated earlier calculations.
 Optional used_by keys are program, occurrence and input (ref by default, or other). Specify occurrence only
-when a particular attempt matters. An ambiguous selector is left to Jev. A bare program name still selects
+when a particular attempt matters. An ambiguous selector is left to the semantic judge. A bare program name still selects
 its first use. Source is optional with used_by. If the selected operation can take a legitimate
-alternative form outside this check, leave the alternative to Jev using the observed execution evidence.
+alternative form outside this check, leave it to the semantic judge using the observed execution evidence.
 Set parent_at to the cited consuming operation or failure when possible. The parent check uses evidence
 available then, including when a later retry reached the result. A cited failed binding or program-result
 choice can demonstrate the absence of the expected result when the source receipts were already available.
+For a local decision or handoff, a transition check can compare executed control steps after the same
+recorded prefix. Example: {"transition":{"parent_at":42,
+ "before":{"event":"decide","option_count":1,"failed":true},
+ "after":[{"event":"jev_choice","stage":"program_result","selected":"gap","option_count":1},
+          {"event":"handoff"}],"next":{"event":"generate"}}}. Use the recorded failing line for parent_at.
+An optional "next" checks only which model or tool request the draft reached. Match public scalar fields
+such as stage, option_count, selected, tool or goal. The draft steps must establish the entire local
+expectation. A pending replay request does not establish an executed action, return value or write.
 Select conditions before reviewing a draft.
 Only use checks when together they establish the entire selected local expectation."""
+
+
+def validate_transition(spec):
+    def valid_step(step, events):
+        return (isinstance(step, dict) and set(step) <= STEP_FIELDS and isinstance(step.get("event"), str)
+                and step["event"] in events and all(value is None or type(value) in (str, int, bool)
+                                                    for value in step.values()))
+
+    fields = {"parent_at", "before", "after"}
+    if (not isinstance(spec, dict) or not fields <= set(spec) <= fields | {"next"}
+            or type(spec["parent_at"]) is not int or spec["parent_at"] < 1
+            or not valid_step(spec["before"], CONTROL_EVENTS | {"decide"})
+            or len(spec["before"]) < 2
+            or not isinstance(spec["after"], list) or not 1 <= len(spec["after"]) <= 5
+            or not all(valid_step(step, CONTROL_EVENTS) for step in spec["after"])
+            or ("next" in spec and not valid_step(spec["next"], {"decide", "generate", "call", "execute"}))):
+        raise ValueError("Use transition parent_at, before, observed control steps and an optional next request")
+    return spec
+
+
+def check_transition(spec, finding, evidence, replay):
+    def matches(step, expected):
+        return all(k in step and equal(step[k], value) for k, value in expected.items())
+
+    line = spec["parent_at"]
+    report = {"kind": "transition", "operation_line": line, "passed": None}
+    if finding is not None:
+        event = evidence.events.get(line)
+        if not event or not finding["start"] <= line <= finding["end"] or event.get("node") == "session":
+            return {**report, "reason": "parent_at is outside the public finding"}
+        actual = (public_step(event["operation"], event["request"], event["response"])
+                  if event["event"] == "model" else public_step(event["event"], event))
+        if not matches(actual, spec["before"]):
+            return {**report, "reason": "the cited parent event does not match the failing transition", "observed": actual}
+        return {**report, "passed": False, "observed": actual}
+    if not replay or replay["parent_line"] != line or not matches(replay["parent"], spec["before"]):
+        return {**report, "reason": "the draft did not reach this checkpoint on the same recorded prefix"}
+    steps = replay["candidate_steps"]
+    expected = spec["after"]
+    if (len(steps) >= len(expected) and all(matches(step, want) for step, want in zip(steps, expected))
+            and ("next" not in spec or matches(replay.get("next_checkpoint", {}), spec["next"]))):
+        return {**report, "passed": True, "observed": steps[:len(expected)]}
+    return {**report, "reason": "the replay did not establish the declared control steps", "observed": steps}
 
 
 def normalize_checks(specs, *, program_names=()):
@@ -56,6 +108,9 @@ def normalize_checks(specs, *, program_names=()):
     for spec in specs:
         if isinstance(spec, dict) and set(spec) == {"coverage"}:
             normalized.append({"coverage": validate_coverage(spec["coverage"], program_names=program_names)})
+            continue
+        if isinstance(spec, dict) and set(spec) == {"transition"}:
+            normalized.append({"transition": validate_transition(spec["transition"])})
             continue
         if not isinstance(spec, dict) or set(spec) - {"tool", "args", "omit", "complete", "fields", "occurrence"}:
             raise ValueError("Use only tool, args, omit, complete, fields and occurrence")
@@ -88,7 +143,7 @@ def nonempty_field(row, name):
     return field_at(row, name) not in (None, "", [], {})
 
 
-def evaluate_checks(specs, operations, defaults, official, *, events=(), finding=None, evidence=None):
+def evaluate_checks(specs, operations, defaults, official, *, events=(), finding=None, evidence=None, replay=None):
     evidence = evidence if evidence is not None else ExecutionEvidence(events)
     if operations is None:
         operations = {} if evidence.hidden_calls else evidence.tools
@@ -96,6 +151,9 @@ def evaluate_checks(specs, operations, defaults, official, *, events=(), finding
     for spec in specs:
         if "coverage" in spec:
             outcomes.append(check_coverage(spec["coverage"], events, finding, evidence=evidence))
+            continue
+        if "transition" in spec:
+            outcomes.append(check_transition(spec["transition"], finding, evidence, replay))
             continue
         tool, occurrence = spec["tool"], spec.get("occurrence", 1)
         report = {"tool": tool, "occurrence": occurrence}
