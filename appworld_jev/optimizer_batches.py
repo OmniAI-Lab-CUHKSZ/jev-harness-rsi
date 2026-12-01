@@ -15,7 +15,7 @@ PROTOCOL_NAME = "batch30"
 STAGES = ("repair_1", "repair_2", "efficiency")
 STAGE_TURNS = 25
 REPAIR_CATEGORIES_PER_STAGE = 3
-EFFICIENCY_CATEGORIES_PER_STAGE = 2
+EFFICIENCY_CATEGORIES_PER_STAGE = 3
 
 
 def category_phases(stage, count):
