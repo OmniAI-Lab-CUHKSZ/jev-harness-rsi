@@ -209,6 +209,17 @@ def train_batches(root, plan, runner, provider, through=None):
                        "paired": paired_outcomes(before, current), "passed_after": score(current)["passed"]}
             if "kind" in focus:
                 summary["focus_kind"] = focus["kind"]
+            if focus and decision["outcome"] != "accepted":
+                trials = [trial for trial in decision.get("draft_history", ()) if trial.get("unresolved_findings") is not None]
+                blockers = {"members": focus["members"], "reason": decision["reason"]}
+                if trials:
+                    closest = min(reversed(trials), key=lambda trial: (
+                        len(trial["unresolved_findings"]),
+                        len(trial["lost"]) + len(trial["undetermined_successes"])))
+                    blockers.update({k: closest[k] for k in (
+                        "version", "reason", "unresolved_findings", "blocker_statuses", "verification_file",
+                        "lost", "undetermined_successes")})
+                summary["blockers"] = blockers
             if phase.startswith("repair_"):
                 previous_repair = phase
             stage_kind = "efficiency" if workflow.efficiency else "repair"
@@ -231,14 +242,17 @@ def train_batches(root, plan, runner, provider, through=None):
             first = run_stage(stage, limits, stage_budget=context)
             remaining = available - first["sol_usage"]["calls"]
             # A follow-up needs at least one selection turn and one draft turn.
-            if first["outcome"] != "accepted" or remaining < 2:
+            if not first["focus"] or remaining < 2:
                 return
             efficiency = stage == "efficiency"
             if not any(r["success"] == efficiency for r in current.values()):
                 return
             focus = first["focus"]
-            accepted = {k: focus[k] for k in ("focus", "evidence", "reuse", "members", "kind") if k in focus}
-            followup = {**context, "category_number": 2, "turns_remaining": remaining, "accepted_category": accepted}
+            if first["outcome"] != "accepted" and len(focus["categories"]) <= 1:
+                return
+            preceding = {k: focus[k] for k in ("focus", "evidence", "reuse", "members", "kind") if k in focus}
+            outcome = "accepted_category" if first["outcome"] == "accepted" else "deferred_category"
+            followup = {**context, "category_number": 2, "turns_remaining": remaining, outcome: preceding}
             run_stage(f"{stage}_category_2", {**limits, "turns": remaining},
                       stage_budget=followup, components=first["components"])
 

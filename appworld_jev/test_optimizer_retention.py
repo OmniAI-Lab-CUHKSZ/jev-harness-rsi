@@ -80,6 +80,62 @@ class LocalRetentionTests(unittest.TestCase):
             self.assertEqual((result["status"], result["local_judgments"]), ("regression", 1))
             self.assertNotIn("pending_judgment", result)
 
+    def test_sol_gets_recorded_recovery_only_while_the_followup_actions_match(self):
+        old_notice, new_notice = "Invalid selector", "Selector has the wrong type"
+        failed = ("generate", {"purpose": "G_binding"}, None)
+        old_feedback = ("native_feedback", {"reason": old_notice}, None)
+        new_feedback = ("native_feedback", {"reason": new_notice}, None)
+        observed_data = {"observations": [{"recent_feedback": [old_notice]}]}
+        old_choice = ("decide", {"options": ["Read the record"], "state": json.dumps(
+            {**observed_data, "recent_feedback": [old_notice]})}, None)
+        new_choice = ("decide", {**old_choice[1], "state": json.dumps(
+            {**observed_data, "recent_feedback": [new_notice]})}, None)
+        operation = ("native_operation", {"tool": "catalog__read", "arguments": [{"id": 3}], "count": 1}, None)
+        call = ("call", {"app": "catalog", "api": "read", "arguments": {"id": 3}}, None)
+        receipt = ("native_observation", {"ref": "r1", "source": "catalog__read", "count": 1,
+                                          "complete": True, "value": [{"id": 3}]}, None)
+        events = [
+            START,
+            {"event": "model", "operation": failed[0], "request": failed[1], "response": {"text": "{}"}},
+            {"event": old_feedback[0], **old_feedback[1]},
+            {"event": "model", "operation": old_choice[0], "request": old_choice[1], "response": {"index": 0}},
+            {"event": operation[0], **operation[1]},
+            {"event": "api", **call[1], "response": {"value": [{"id": 3}]}},
+            {"event": receipt[0], **receipt[1]},
+        ]
+        parent = [failed, old_feedback, old_choice, operation, call, receipt]
+        def compare(choice=new_choice, request=call, observed=receipt):
+            draft = [failed, new_feedback, choice, operation, request, observed]
+            with patch("optimizer_retention.cursor", scripted):
+                return compare_case((parent, draft), events, SETTINGS, [], fail_on_suffix, fail_on_suffix,
+                                    defer_judgment=True)
+
+        pending = compare()
+        evidence = pending["recorded_recovery"]
+        self.assertEqual(pending["status"], "undetermined")
+        self.assertEqual(evidence["after_recorded_line"], 3)
+        self.assertEqual(evidence["matched_receipt"]["ref"], "r1")
+        self.assertEqual(evidence["recorded_call_lines"], [6])
+        self.assertEqual(evidence["diagnostic_only_inference_lines"], [4])
+        self.assertEqual(json.loads(pending["pending_judgment"]["request"]["state"])["recorded_recovery"], evidence)
+        judge = Mock()
+        judge.judge.return_value = {"index": 0, "reason": "Same recovered read"}
+        result = finish_retention_judgment(pending, judge, Path("unused"))
+        self.assertEqual(result["status"], "valid_alternative")
+        self.assertEqual(judge.judge.call_args.kwargs["lookup"]("recorded_recovery")["evidence"], evidence)
+
+        changed_choice = ("decide", {**new_choice[1], "options": ["Read another record"]}, None)
+        changed_state = ("decide", {**new_choice[1], "state": json.dumps({"recent_feedback": [new_notice],
+                                          "observations": [{"recent_feedback": [new_notice]}]})}, None)
+        changed_call = ("call", {**call[1], "arguments": {"id": 4}}, None)
+        truncated = ("native_observation", {**receipt[1], "complete": False}, None)
+        for changes, line in [({"choice": changed_choice}, 4), ({"choice": changed_state}, 4), ({"request": changed_call}, 6),
+                              ({"observed": truncated}, 7)]:
+            with self.subTest(line=line):
+                evidence = compare(**changes)["recorded_recovery"]
+                self.assertEqual(evidence["stopped"]["line"], line)
+                self.assertNotIn("matched_receipt", evidence)
+
     def test_cross_draft_verdict_reuses_only_the_same_first_divergence_with_complete_evidence(self):
         saved = request(["one", "two"])
         different = request(["two", "one"])

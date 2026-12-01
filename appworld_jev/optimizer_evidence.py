@@ -1,6 +1,7 @@
 """Index observed operations and the public receipts they actually use."""
 
 from collections import deque
+import json
 import re
 
 from optimizer_retention import equal
@@ -70,8 +71,21 @@ def numeric_order(records, columns):
     return facts
 
 
-CONTROL_EVENTS = {"jev_choice", "handoff"}
+CONTROL_EVENTS = {"jev_choice", "handoff", "native_generated_binding"}
 STEP_FIELDS = {"event", "stage", "goal", "selected", "option_count", "label", "tool", "reason", "failed"}
+
+
+def scalar_list_counts(rows, fields):
+    counts = {}
+    for field in fields:
+        lists = [field_at(row, field) for row in rows]
+        if not lists or not all(isinstance(value, list) for value in lists):
+            continue
+        items = [item for value in lists for item in value]
+        if all(type(item) in (str, int, float, bool) for item in items):
+            counts[field] = {"entries": len(items),
+                             "distinct_entries": len({json.dumps(item) for item in items})}
+    return counts
 
 
 def public_step(kind, data, response=None):
@@ -140,6 +154,17 @@ class ExecutionEvidence:
         if event.get("event") == "program_run":
             return ("program", event["program"], event["arguments"].get("op"))
         return None
+
+    def receipt_witness(self, line):
+        """Resolve an operation start to its executed, complete receipt if available."""
+        operation = self.api_sites.get(line)
+        if not operation or operation["start"] != line or not operation["calls"]:
+            return None
+        receipt = operation["receipt"]
+        if (not receipt or receipt[1].get("complete") is not True
+                or receipt[0] <= operation["calls"][-1][0]):
+            return None
+        return receipt[0]
 
     def receipt_before(self, ref, line):
         receipt = self.by_ref.get(base_ref(ref))
@@ -226,8 +251,11 @@ class ExecutionEvidence:
             projected = list(dict.fromkeys([*bound, *keys]))[:max(4, min(len(bound), 8))]
             records = [{key: compact_value(field_at(row, key), 90) for key in projected} for row in records]
             result["projected_fields"] = projected
-            if event.get("complete") is True and (order := numeric_order(value, [key for key in projected if key in bound])):
-                result["measured_numeric_order"] = order
+            if event.get("complete") is True:
+                if order := numeric_order(value, [key for key in projected if key in bound]):
+                    result["measured_numeric_order"] = order
+                if counts := scalar_list_counts(value, projected):
+                    result["scalar_list_counts"] = counts
         else:
             records = [compact_value(row, 110) for row in records]
         return {**result, "row_count": len(value), "observed_rows_in_order": records,

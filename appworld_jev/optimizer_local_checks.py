@@ -30,9 +30,14 @@ Each side unions its selectors. An optional "intersect" list restricts the expec
 An empty key path uses the scalar row. Multiple keys preserve tuples such as ["playlist_id","song_ids"],
 expanding at most one list field in each row. If a finding requires linking each member to its parent, check
 those pairs and any required metadata values. Fetching every member individually proves read coverage only.
+For an invariant that must hold before a particular executed API, use "before_tool":{"tool":"app__api",
+"args":{},"occurrence":1}. Use parent_at for the original failing site. The draft check observes only
+receipts already available before that API. An unreached boundary cannot establish the invariant.
 Use "where" for exact scalar filters or bounds such as {"date":{"ge":"2026-01-01","lt":"2026-02-01"}},
-and "fields" for required populated metadata. Relations include equal (default), covers, nonempty_subset
-and ordered_equal. An expected selector can specify "order":{"field":"score","descending":true},"limit":5.
+and "fields" for required populated metadata. Use equal for the same key set, unique_equal when the
+projected result must also contain each key once, covers for required coverage, nonempty_subset for
+a nonempty selection and ordered_equal for an exact sequence.
+An expected selector can specify "order":{"field":"score","descending":true},"limit":5.
 For ordered_equal project the relevant identity and value keys directly from the recorded actual rows.
 Completeness applies to the selected query scope. Use a separate API check when a particular scope or
 first attempted call is essential.
@@ -46,6 +51,8 @@ alternative form outside this check, leave it to the semantic judge using the ob
 Set parent_at to the cited consuming operation or failure when possible. The parent check uses evidence
 available then, including when a later retry reached the result. A cited failed binding or program-result
 choice can demonstrate the absence of the expected result when the source receipts were already available.
+A recorded rejection of the relevant generated binding or calculation can also establish that absence.
+Prefer the observed producer and occurrence over a speculative program name.
 For a local decision or handoff, a transition check can compare executed control steps after the same
 recorded prefix. Example: {"transition":{"parent_at":42,
  "before":{"event":"decide","option_count":1,"failed":true},
@@ -53,7 +60,8 @@ recorded prefix. Example: {"transition":{"parent_at":42,
           {"event":"handoff"}],"next":{"event":"generate"}}}. Use the recorded failing line for parent_at.
 An optional "next" checks only which model or tool request the draft reached. Match public scalar fields
 such as stage, option_count, selected, tool or goal. The draft steps must establish the entire local
-expectation. A pending replay request does not establish an executed action, return value or write.
+expectation. A recorded native_generated_binding establishes binding registration. Tool results and
+writes require their own receipts. A pending request shows only what would be requested next.
 Select conditions before reviewing a draft.
 Only use checks when together they establish the entire selected local expectation."""
 
@@ -67,7 +75,7 @@ def validate_transition(spec):
     fields = {"parent_at", "before", "after"}
     if (not isinstance(spec, dict) or not fields <= set(spec) <= fields | {"next"}
             or type(spec["parent_at"]) is not int or spec["parent_at"] < 1
-            or not valid_step(spec["before"], CONTROL_EVENTS | {"decide"})
+            or not valid_step(spec["before"], CONTROL_EVENTS | {"decide", "native_feedback"})
             or len(spec["before"]) < 2
             or not isinstance(spec["after"], list) or not 1 <= len(spec["after"]) <= 5
             or not all(valid_step(step, CONTROL_EVENTS) for step in spec["after"])

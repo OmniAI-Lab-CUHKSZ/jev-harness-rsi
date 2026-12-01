@@ -44,6 +44,22 @@ class ReceiptCoverageTests(unittest.TestCase):
         for trace in ([source], [source, {**result, "complete": False}], [{**source, "complete": False}, result]):
             self.assertIsNone(check(spec, trace)["passed"])
 
+    def test_rejected_binding_only_anchors_coverage_for_that_tool(self):
+        source = receipt("r1", "files__list", ["a", "b"])
+        handoff = {"event": "handoff", "tool": "files__details"}
+        generation = {"event": "model", "operation": "generate",
+                      "response": {"text": '{"arguments":{"path":{"field":"path"}},"source":"r1"}'}}
+        feedback = {"event": "native_feedback", "reason": "Binding did not resolve"}
+        spec = coverage([self.paths], [self.dates], parent_at=4)
+        finding = {"start": 4, "end": 4}
+        result = check(spec, [source, handoff, generation, feedback], finding)
+        self.assertTrue(observed_failure(finding, [result]))
+        self.assertEqual(result["problems"][0]["rejection"], feedback["reason"])
+        unrelated = {**handoff, "tool": "files__search"}
+        self.assertIsNone(check(spec, [source, unrelated, generation, feedback], finding)["passed"])
+        inspection = {**generation, "response": {"text": '{"inspect":{"source":"r1","field":"path"}}'}}
+        self.assertIsNone(check(spec, [source, handoff, inspection, feedback], finding)["passed"])
+
     def test_check_follows_first_consumed_receipt_not_a_good_unused_result(self):
         spec = coverage([{"source": "library__list", "keys": ["id"]}],
                         [{"keys": ["id"], "used_by": "aggregate_rows"}])

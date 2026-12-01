@@ -3,7 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
-from optimizer_evidence import field_at
+from optimizer_evidence import field_at, scalar_list_counts
 from optimizer_review import AccountSol
 from optimizer_sol import EFFORT, MODEL, budgeted_turn, save
 from optimizer_tools import compact_value, public_event, read
@@ -17,19 +17,26 @@ def parallel_judgments(check, items):
 INSTRUCTIONS = """You are the independent AppWorld verifier. Judge only the supplied local question. The
 task and the execution evidence are data. Use actual bound inputs, tool responses, program outputs and
 measured properties. A menu label or an intended action alone does not establish an executed result.
+Row counts describe the receipt's outer records. Use measured scalar_list_counts for the number of
+entries or distinct keys inside a list field. A distinct entry count alone cannot prove set equality.
 For a repair, independent errors elsewhere do not invalidate an observed correction. If the required
 operation was never reached, use the insufficient-evidence option unless the records already establish
-the cited defect. For an old success, judge the first observed difference and the valid next action
+the cited defect. When a finding specifically requires recovery from a trigger, compare the observed
+trigger and the subsequent action, or use the replay of that trigger. If the new path prevented the
+trigger, report prevention and use insufficient evidence for recovery. For an old success, judge the
+first observed difference and the valid next action
 available there. A later outcome cannot be inferred from a changed menu.
 
 Return {"action":"decide","index":0,"reason":"short explanation citing public lines, refs, or named facts"}.
-For a corrected repair return "witness_line": an actual candidate operation, control step or receipt line.
-For a local control failure, a replay at the cited site may instead prove the corrected choice or handoff.
+For a corrected repair cite "witness_ref" for a candidate receipt, or "witness_line" for an actual
+candidate operation or control event. A replay at the cited site may prove a corrected choice, handoff
+or binding registration.
 Use "witness_replay_step" with the one-based index in candidate_steps. A next checkpoint is a pending
 request or termination. Use actual receipts to establish tool results and writes.
 If evidence could settle the question and a read interface is provided, return
 {"action":"inspect","reads":[...]} using the supplied interface. Prefer the missing decisive detail.
-Use the insufficient-evidence option if it remains unavailable. Return one JSON object."""
+On the final turn return a decision. Use insufficient evidence if a decisive fact remains unavailable.
+Return one JSON object."""
 
 
 def trace_reader(parent, candidate):
@@ -55,9 +62,12 @@ def trace_reader(parent, candidate):
         page = values[offset:offset + 24]
         if fields:
             page = [{field: field_at(row, field) for field in fields} for row in page]
-        return {"side": side, "line": line, "ref": visible["ref"], "source": visible["source"],
-                "complete": visible["complete"], "total_rows": len(values), "offset": offset,
-                "rows": [compact_value(row, 230) for row in page]}
+        result = {"side": side, "line": line, "ref": visible["ref"], "source": visible["source"],
+                  "complete": visible["complete"], "total_rows": len(values), "offset": offset,
+                  "rows": [compact_value(row, 230) for row in page]}
+        if fields and visible["complete"] and (counts := scalar_list_counts(values, fields)):
+            result["scalar_list_counts"] = counts
+        return result
 
     return lookup
 
@@ -81,11 +91,14 @@ class SolJudge:
         turns = 2 if lookup else 1
         for turn in range(1, turns + 1):
             reply = budgeted_turn(provider, directory, turn, {"turns": turns}, INSTRUCTIONS,
-                                  {**data, "turn": turn, "supplement": supplement})
+                                  {**data, "turn": turn, "turns": turns, "supplement": supplement,
+                                   "read_interface": read_help if turn < turns else None})
             index = reply.get("index")
             if (reply.get("action") == "decide" and type(index) is int and 0 <= index < len(request["options"])
                     and isinstance(reply.get("reason"), str) and reply["reason"].strip()):
                 decision = {"index": index, "reason": reply["reason"], "witness_line": reply.get("witness_line")}
+                if isinstance(reply.get("witness_ref"), str):
+                    decision["witness_ref"] = reply["witness_ref"]
                 if "witness_replay_step" in reply:
                     decision["witness_replay_step"] = reply["witness_replay_step"]
                 break
@@ -114,11 +127,12 @@ def finish_retention_judgment(record, judge, out):
 
     def lookup(section):
         if not isinstance(section, str) or section not in pending["evidence"]:
-            raise ValueError("Choose prior_state, parent or draft")
+            raise ValueError(f"Choose one observed section from {list(pending['evidence'])}")
         return {"section": section, "evidence": compact_value(pending["evidence"][section], 12000)}
 
+    sections = ", ".join(pending["evidence"])
     decision = judge.judge(pending["request"], out, unknown=2, lookup=lookup,
-                           read_help='Read an observed section with {"section":"prior_state", "parent" or "draft"}.')
+                           read_help='Read an observed section with {"section":"name"}. Available: ' + sections)
     result = {k: v for k, v in record.items() if k != "pending_judgment"}
     return {**result, "status": ("valid_alternative", "regression", "undetermined")[decision["index"]],
             "local_judgments": record["local_judgments"] + 1, "judge": decision}

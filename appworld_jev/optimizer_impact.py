@@ -71,7 +71,10 @@ def impact_case(stream, row, functions):
         done = any(e.get("response", {}).get("done") for e in events if e["event"] in {"api", "tool_batch"})
         if frame[1].get("done") != done:
             return {"reuse": False, "line": len(events), "reason": "different termination"}
-        return {"reuse": True, "checkpoints": len(tape), "reason": "identical recorded path to termination"}
+        result = {"reuse": True, "checkpoints": len(tape), "reason": "identical recorded path to termination"}
+        if "observed_function_calls" in frame[1]:
+            result["observed_function_calls"] = frame[1]["observed_function_calls"]
+        return result
 
 
 def impacts(root, archive, version, rows, out, *, previous=None):

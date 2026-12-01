@@ -404,9 +404,11 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
     if judgments_reused:
         evidence["reused_local_judgments"] = judgments_reused
     if losses:
-        return False, trials, {}, {**evidence, "reason": "first step regressed on a protected task"}
+        return False, trials, {}, {**evidence, "reason": "first step regressed on a protected task",
+                                  "next_action": "repair_first_divergent_action_on_protected_task"}
     if require_determined and unresolved:
-        return False, trials, {}, {**evidence, "reason": "first affected step on a protected task remains unresolved"}
+        return False, trials, {}, {**evidence, "reason": "first affected step on a protected task remains unresolved",
+                                  "next_action": "settle_protected_prefix_or_defer_without_retesting_target_findings"}
     # Local verdicts never become official successes or replace a complete reference trajectory.
     return True, trials, {**protected, **checked}, {**evidence, "reason": "verified"}
 
@@ -588,6 +590,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
     verification_files = {}
     earlier_verification = latest_complete = None
     windows, attempts, proposals = {}, [], {}
+    attempted_rechecks = {}
     last_trial_turn = None
     budget_key = None
     if eligible:
@@ -598,6 +601,9 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 "completed_training_stages": len(earlier), "resources": list(RESOURCES), "symbols": source_index(code)}
         if workflow:
             info["reviewed_findings"] = workflow.findings
+            if blockers := [{"phase": stage["phase"], "focus": stage["focus"], **stage["blockers"]}
+                            for stage in earlier if stage["batch"] == batch and stage.get("blockers")]:
+                info["earlier_trial_blockers"] = blockers
             if workflow.stage_budget is not None:
                 budget_key = "stage_budget"
                 info[budget_key] = workflow.stage_budget
@@ -654,6 +660,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
             action = message.get("action")
             reply_data = []
             recorded_trial = None
+            recheck = None
             if isinstance(message.get("note"), str):
                 notes.append(message["note"][:1500])
             try:
@@ -703,12 +710,29 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                     if isinstance(message.get("reuse"), dict):
                         focus["reuse"] = message["reuse"]
                     continue
-                if action == "verify" and "receipt_sources" in message:
+                corrections = set(message) & {"receipt_sources", "checks", "cost_endpoints"}
+                if action == "verify" and corrections:
                     if not workflow or focus is None or pending is not None or latest_complete is None or (
                             not draft_rows or "finding_verdicts" not in last_feedback):
-                        raise ValueError("Correct receipt sources after trying the current draft")
-                    edits = message["receipt_sources"]
-                    focus = workflow.rebind_check_sources(focus, edits, last_feedback["unresolved_findings"])
+                        raise ValueError("Refine a check after trying the current draft")
+                    if len(corrections) != 1:
+                        raise ValueError("Use one verification correction type per request")
+                    method = corrections.pop()
+                    edits = message[method]
+                    recheck = (latest_edit["version"], method, json.dumps(edits, sort_keys=True))
+                    if recheck in attempted_rechecks:
+                        reason = "same draft and verification request already tried"
+                        reply_data.append({"error": reason, "previous_result": attempted_rechecks[recheck],
+                                           "next_action": "defer_category_or_revise_with_new_evidence"})
+                        save(out / f"repeated_check_{turn:02d}.json", reply_data[-1])
+                        break
+                    if method == "receipt_sources":
+                        focus = workflow.rebind_check_sources(focus, edits, last_feedback["unresolved_findings"],
+                                                              draft_rows)
+                    elif method == "checks":
+                        focus = workflow.refine_checks(focus, edits, last_feedback["unresolved_findings"])
+                    else:
+                        focus = workflow.refine_cost_endpoints(focus, edits, last_feedback["finding_verdicts"])
                     retained = {key: result for key, result in last_feedback["finding_verdicts"].items()
                                 if key not in edits}
                     recorded_trial = (draft_rows, last_feedback["impact"], retained)
@@ -728,6 +752,8 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                     if base not in ("parent", "draft") or (base == "draft" and latest_edit is None):
                         raise ValueError("Use base 'parent', or 'draft' once a draft has been materialized")
                     source = latest_edit["version"] if base == "draft" else parent
+                    if "merge" in message and workflow and focus.get("kind") == "consolidation":
+                        focus = {**focus, "merge": message["merge"]}
                     drafts += 1
                     version = f"{batch}_{phase}_{drafts}"
                     used = materialize(root / "versions" / source, root / "versions" / version, message["edits"],
@@ -747,7 +773,13 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 elif action != "verify" or pending is None:
                     raise ValueError("Diagnose before drafting, or verify an existing preview")
             except (KeyError, TypeError, ValueError, SyntaxError) as exc:
-                reply_data.append({"error": str(exc)})
+                error = {"error": str(exc)}
+                if recheck is not None:
+                    error["next_action"] = "correct_check_using_observed_parent_and_draft_or_defer"
+                    if hasattr(exc, "observations"):
+                        error["parent_checks"] = exc.observations
+                    attempted_rechecks[recheck] = error
+                reply_data.append(error)
                 if drafts >= draft_limit and pending is None:
                     reason = "draft allowance exhausted"
                     break
@@ -761,7 +793,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 if recorded_trial is not None:
                     ok, draft_rows, checked, last_feedback = workflow.verify(
                         draft, focus, references, trial_dir, recorded=recorded_trial)
-                    last_feedback["rechecked_receipt_sources"] = message["receipt_sources"]
+                    last_feedback["rechecked_" + method] = edits
                 elif workflow:
                     ok, draft_rows, checked, last_feedback = workflow.verify(draft, focus, references, trial_dir)
                 else:
@@ -777,7 +809,16 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
             attempts.append({**latest_edit, "tested_turn": turn, "reason": last_feedback["reason"],
                              "target_passed": last_feedback.get("target_passed", []),
                              "target_tokens": last_feedback.get("target_tokens"), "lost": last_feedback.get("lost", []),
-                             "verification_file": verification_reference})
+                             "verification_file": verification_reference,
+                             "unresolved_findings": last_feedback.get("unresolved_findings"),
+                             "undetermined_successes": last_feedback.get("undetermined", []),
+                             "blocker_statuses": {key: {"status": item.get("status", item["verdict"]),
+                                                       "next_action": item.get("next_action")}
+                                                  for key, item in last_feedback.get("finding_verdicts", {}).items()
+                                                  if key in last_feedback.get("unresolved_findings", ())}})
+            if recheck is not None:
+                attempted_rechecks[recheck] = {"verification_file": verification_reference,
+                                               "reason": last_feedback["reason"]}
             if budget_ended:
                 last_feedback["verified_after_sol_budget"] = True
             verification_files[draft_number] = verification_path

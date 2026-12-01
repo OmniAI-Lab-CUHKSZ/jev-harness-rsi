@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-from optimizer_tools import read
+from optimizer_tools import compact_value, read
 
 
 MODEL = {"decide", "generate"}
@@ -32,7 +32,7 @@ class AtEvaluation(BaseException):
     """A local comparison ends before the official scoring call."""
 
 
-def version_worker(pipe, directory, archive, returns):
+def version_worker(pipe, directory, archive, returns, watch=None):
     sys.path[:0] = [str(directory), str(archive / "deployment/src")]
     from jev_harness import native_assembly, runtime
     from jev_harness.native_assembly import NativeAssembly
@@ -97,9 +97,25 @@ def version_worker(pipe, directory, archive, returns):
     runtime.Trace = StepTrace
     from semantic_harness import SemanticReceiptHarness
 
+    watched_file = str(directory / watch["resource"]).casefold() if watch else None
+    watched_lines = watch["lines"] if watch else {}
+    calls = {}
+
+    def observe_calls(frame, event, _):
+        if event == "call" and frame.f_code.co_firstlineno in watched_lines:
+            if frame.f_code.co_filename.casefold() == watched_file:
+                label = watched_lines[frame.f_code.co_firstlineno]
+                calls[label] = calls.get(label, 0) + 1
+                caller = frame.f_back
+                if (label == "shared" and caller is not None
+                        and caller.f_code.co_filename.casefold() == watched_file
+                        and watched_lines.get(caller.f_code.co_firstlineno) == "retired"):
+                    calls["shared_from_retired"] = calls.get("shared_from_retired", 0) + 1
+
     while job := pipe.recv():
         task, seed, settings, recorded = job
         recorded_errors.clear()
+        calls.clear()
         choice = None
         try:
             engine = SemanticReceiptHarness(Channel(), Channel(), **settings)
@@ -108,6 +124,8 @@ def version_worker(pipe, directory, archive, returns):
                 if type(engine).session_token is not NativeAssembly.session_token:
                     checkpoint("need_world", {"reason": "version supplies its own session handling"})
                 engine.session_token = lambda app: "<session>"
+            if watch:
+                sys.setprofile(observe_calls)
             engine.run(task["task_id"], seed=seed, library=deepcopy(library), label="receipt_pilot_semantic")
             complete = {"done": engine.done}
         except AtEvaluation:
@@ -116,14 +134,19 @@ def version_worker(pipe, directory, archive, returns):
             complete = {"stopped": True}
         except Exception as exc:
             complete = {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            if watch:
+                sys.setprofile(None)
+        if watch:
+            complete["observed_function_calls"] = calls.copy()
         pipe.send(("end", complete, choice))
 
 
 @contextmanager
-def version_stream(directory, archive, returns):
+def version_stream(directory, archive, returns, *, watch=None):
     ctx = mp.get_context("spawn")
     main, child = ctx.Pipe()
-    process = ctx.Process(target=version_worker, args=(child, directory, archive, returns), daemon=True)
+    process = ctx.Process(target=version_worker, args=(child, directory, archive, returns, watch), daemon=True)
     process.start()
     child.close()
     try:
@@ -180,6 +203,80 @@ class NeedWorld(Exception):
     """Both versions need the same receipt outside the historical trajectory."""
 
 
+def normalize_recovery_request(kind, request, old, new):
+    """Canonicalize the top-level diagnostic list without rewriting observed data."""
+    def normalize_state(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return value
+        if isinstance(value, dict) and isinstance(value.get("recent_feedback"), list):
+            return {**value, "recent_feedback": [old if message == new else message
+                                                 for message in value["recent_feedback"]]}
+        return value
+
+    if kind == "decide" and "state" in request:
+        return {**request, "state": normalize_state(request["state"])}
+    if kind == "generate" and "messages" in request:
+        return {**request, "messages": [
+            {**message, "content": normalize_state(message.get("content"))}
+            if message.get("role") == "user" else message for message in request["messages"]
+        ]}
+    return request
+
+
+def replay_recovery(prefix, responses, advance_parent, advance_draft, old_notice, new_notice, anchor):
+    """Replay up to the first matching executed API and complete receipt after a rejection."""
+    from jev_harness.schema_tools import public_value
+
+    evidence = {"after_recorded_line": anchor + 1, "matched_followup_inference_lines": [],
+                "diagnostic_only_inference_lines": []}
+    operation, calls = None, []
+    reply = None
+    for index, kind, expected in prefix:
+        line = index + 1
+        parent, draft = advance_parent(reply), advance_draft(reply)
+        if parent[0] != kind or draft[0] != kind:
+            return {**evidence, "stopped": {"line": line, "parent": parent[0], "draft": draft[0]}}
+        old, new = parent[1], draft[1]
+        reply = None
+        if kind in MODEL:
+            reply = responses[index]
+            if reply.get("error") or not equal(old, expected):
+                return {**evidence, "stopped": {"line": line, "reason": "parent model request differs from the recording"}}
+            if not equal(new, old):
+                saved = normalize_recovery_request(kind, old, old_notice, old_notice)
+                observed = normalize_recovery_request(kind, new, old_notice, new_notice)
+                if not equal(saved, observed):
+                    return {**evidence, "stopped": {"line": line, "reason": "draft model request differs beyond the diagnostic"}}
+                evidence["diagnostic_only_inference_lines"].append(line)
+            evidence["matched_followup_inference_lines"].append(line)
+            continue
+        if kind in IO:
+            old, new = public_value(old), public_value(new)
+            if kind == "call":
+                for request in (old, new):
+                    request["arguments"].pop("raise_on_failure", None)
+            reply = responses[index]
+        if not equal(old, expected) or not equal(new, expected):
+            return {**evidence, "stopped": {"line": line, "reason": "operation or public state differs from the recording"}}
+        if kind == "native_operation":
+            operation = {"line": line, "tool": old["tool"], "bound_count": old.get("count"),
+                         "arguments": compact_value(public_value(old["arguments"]), 900),
+                         "sources": public_value(old.get("sources"))}
+            calls = []
+        elif kind == "call" and operation and operation["tool"] == old["app"] + "__" + old["api"]:
+            calls.append(line)
+        elif (kind == "native_observation" and operation and calls and old.get("complete") is True
+              and old["source"] == operation["tool"]):
+            return {**evidence, "matched_operation": operation, "recorded_call_lines": calls,
+                    "matched_receipt": {"line": line, "ref": old["ref"], "source": old["source"],
+                                        "count": old.get("count"), "complete": True,
+                                        "value": compact_value(public_value(old["value"]), 1700)}}
+    return {**evidence, "stopped": {"reason": "no matching complete receipt on the recorded suffix"}}
+
+
 def compare_case(streams, events, conditions, functions, model, open_world, *, prior_judgments=None,
                  defer_judgment=False):
     from jev_harness.schema_tools import public_value
@@ -194,7 +291,7 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
     models = [row for row in tape if row[1] in MODEL]
     tools = [row for row in tape if row[1] in IO and events[row[0]].get("node") != "session"]
     recorded_prefix = []
-    if prior_judgments is not None:
+    if prior_judgments is not None or defer_judgment:
         recorded_prefix = [(i, op, args) for i, op, args, _ in models + tools]
         recorded_prefix += [(i, event["event"], {k: v for k, v in event.items() if k != "event"})
                             for i, event in enumerate(events) if event["event"] in EFFECTS]
@@ -213,7 +310,7 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
         state = {}
         shared = 0
         prefix = iter(recorded_prefix)
-        matches_recording = prior_judgments is not None and world is None
+        matches_recording = bool(recorded_prefix) and world is None
         job = (inputs, seed, settings, world is None)
         with cursor(streams[0], job) as (left, next_left), cursor(streams[1], job) as (right, next_right):
             def original(frame, shared_request):
@@ -298,9 +395,21 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
             else:
                 evidence = public_value({"instruction": task["instruction"], "prior_state": state,
                                          "parent": [left[0], old], "draft": [right[0], new]})
+                if (defer_judgment and matches_recording and counts["shared_model_calls"] == 0
+                        and location["parent"] == location["draft"] == "native_feedback"
+                        and isinstance(old.get("reason"), str) and isinstance(new.get("reason"), str)):
+                    index, event, recorded = next(prefix, (None, None, None))
+                    if event == "native_feedback" and equal(old, recorded):
+                        recovery = replay_recovery(prefix, {i: reply for i, _, _, reply in tape},
+                                                   next_left, next_right, old["reason"], new["reason"], index)
+                        evidence["recorded_recovery"] = recovery
+                        result["recorded_recovery"] = recovery
                 # Keep both effects visible even for long lists. Truncated evidence can be judged insufficient.
                 view = {}
                 for k, value in evidence.items():
+                    if k == "recorded_recovery":
+                        view[k] = value
+                        continue
                     rendered = json.dumps(value, ensure_ascii=False)
                     view[k] = rendered if len(rendered) <= 3000 else rendered[:2250] + " [omitted] " + rendered[-700:]
                 request = {
@@ -310,9 +419,17 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                     "skill": "Use the public evidence, object identity, direction, arguments, units and effects. "
                              "Ignore cost and route differences. A step in a successful trace can itself be unnecessary. "
                              "If the evidence is insufficient, choose the third option.", "thinking": "off"}
+                if "recorded_recovery" in evidence:
+                    request["skill"] += (
+                        " The recovery replay uses recorded responses while public requests match. A subsequent "
+                        "model request can differ in the rejection text in its diagnostic fields. Compare the "
+                        "actual matched operation and complete receipt, or the stopping point if replay diverges. "
+                        "This is evidence about availability of the recovery route."
+                    )
                 # Only equivalent recorded prefixes can reuse evidence. The current draft still
                 # executes both branches to obtain their actual first differing effects.
-                if matches_recording and not (counts["shared_model_calls"] or counts["parent_selections"]):
+                if (prior_judgments is not None and matches_recording
+                        and not (counts["shared_model_calls"] or counts["parent_selections"])):
                     basis = {"requests": divergent_requests, "evidence": evidence, "judge_request": request}
                     for draft, prior in prior_judgments():
                         if (prior["status"] in ("valid_alternative", "regression")
