@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 
+from optimizer_batches import STAGES, category_phases
 from optimizer_sol import save
 from optimizer_tools import ARCHIVE, read
 
@@ -23,8 +24,7 @@ GPU_LIMIT = 6
 LANES_PER_GPU = 2
 RESOURCE_INTERVAL = 120
 PROGRESS_INTERVAL = 3600
-STAGES = ('repair_1', 'repair_1_category_2', 'repair_2', 'repair_2_category_2',
-          'efficiency', 'efficiency_category_2')
+
 
 def stamp():
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -105,7 +105,12 @@ def progress(root, plan):
         return {**info, 'step': 'dev', 'dev_scored': counts}
     batch = root / 'rounds' / f'b{len(completed) + 1:02d}'
     initial = sum(1 for _ in (batch / 'initial').glob('*/semantic/*/result.json'))
-    phase = next((batch / name for name in reversed(STAGES) if (batch / name).is_dir()), None)
+    repair_count = plan.get('repair_categories_per_stage', 1)
+    efficiency_count = plan.get('efficiency_categories_per_stage', 1)
+    names = [name for stage in STAGES for name in category_phases(
+        stage, efficiency_count if stage == 'efficiency' else repair_count
+    )]
+    phase = next((batch / name for name in reversed(names) if (batch / name).is_dir()), None)
     return {**info, 'step': 'train', 'batch': batch.name, 'initial_scored': initial,
             'phase': phase.name if phase else None,
             'reviewed': sum(1 for _ in (phase / 'reviews').glob('*/review.json')) if phase else 0,

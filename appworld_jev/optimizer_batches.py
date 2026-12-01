@@ -14,7 +14,12 @@ from optimizer_tools import SPLIT, read
 PROTOCOL_NAME = "batch30"
 STAGES = ("repair_1", "repair_2", "efficiency")
 STAGE_TURNS = 25
-MAX_CATEGORIES_PER_STAGE = 2
+REPAIR_CATEGORIES_PER_STAGE = 3
+EFFICIENCY_CATEGORIES_PER_STAGE = 2
+
+
+def category_phases(stage, count):
+    return [stage, *(f"{stage}_category_{number}" for number in range(2, count + 1))]
 
 
 def initialize_batches(root, catalog, returns, seed, *, source=None, history=None, pooled_repairs=False):
@@ -53,8 +58,8 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
     if pooled_repairs:
         plan["repair_turns"] = 2 * STAGE_TURNS
     else:
-        plan["repair_categories_per_stage"] = MAX_CATEGORIES_PER_STAGE
-        plan["efficiency_categories_per_stage"] = MAX_CATEGORIES_PER_STAGE
+        plan["repair_categories_per_stage"] = REPAIR_CATEGORIES_PER_STAGE
+        plan["efficiency_categories_per_stage"] = EFFICIENCY_CATEGORIES_PER_STAGE
     save(root / "plan.json", plan)
 
 
@@ -234,31 +239,43 @@ def train_batches(root, plan, runner, provider, through=None):
             phases.append(summary)
             return decision
 
-        def run_shared_stage(stage):
+        def run_shared_stage(stage, max_categories):
             limits = plan["limits"][stage]
-            available = limits["turns"]
-            context = {"stage": stage, "category_number": 1, "max_categories": MAX_CATEGORIES_PER_STAGE,
-                       "turns_remaining": available}
-            first = run_stage(stage, limits, stage_budget=context)
-            remaining = available - first["sol_usage"]["calls"]
-            # A follow-up needs at least one selection turn and one draft turn.
-            if not first["focus"] or remaining < 2:
-                return
+            remaining = limits["turns"]
             efficiency = stage == "efficiency"
-            if not any(r["success"] == efficiency for r in current.values()):
-                return
-            focus = first["focus"]
-            if first["outcome"] != "accepted" and len(focus["categories"]) <= 1:
-                return
-            preceding = {k: focus[k] for k in ("focus", "evidence", "reuse", "members", "kind") if k in focus}
-            outcome = "accepted_category" if first["outcome"] == "accepted" else "deferred_category"
-            followup = {**context, "category_number": 2, "turns_remaining": remaining, outcome: preceding}
-            run_stage(f"{stage}_category_2", {**limits, "turns": remaining},
-                      stage_budget=followup, components=first["components"])
+            previous_categories = []
+            components = ()
+            later_stages = STAGES[STAGES.index(stage) + 1:]
+            advanced = (folder / "completed.json").is_file() or any(
+                (folder / later).is_dir() for later in later_stages
+            )
+            for number, phase in enumerate(category_phases(stage, max_categories), 1):
+                # A later stage is already using the recorded parent version.
+                if advanced and not (folder / phase / "decision.json").is_file():
+                    break
+                context = {"stage": stage, "category_number": number, "max_categories": max_categories,
+                           "turns_remaining": remaining, "previous_categories": list(previous_categories)}
+                decision = run_stage(phase, {**limits, "turns": remaining},
+                                     stage_budget=context, components=components)
+                remaining -= decision["sol_usage"]["calls"]
+                focus = decision["focus"]
+                # Another category needs a selection and a draft turn.
+                if number == max_categories or not focus or remaining < 2:
+                    break
+                if not any(row["success"] == efficiency for row in current.values()):
+                    break
+                accepted = decision["outcome"] == "accepted"
+                if not accepted and len(focus["categories"]) <= 1:
+                    break
+                previous_categories.append({
+                    **{k: focus[k] for k in ("focus", "evidence", "reuse", "members", "kind") if k in focus},
+                    "outcome": "accepted" if accepted else "deferred",
+                })
+                components = decision["components"]
 
-        if plan.get("repair_categories_per_stage") == MAX_CATEGORIES_PER_STAGE:
+        if (repair_categories := plan.get("repair_categories_per_stage")) is not None:
             for stage in STAGES[:2]:
-                run_shared_stage(stage)
+                run_shared_stage(stage, repair_categories)
         elif (remaining := plan.get("repair_turns")) is None:
             for phase in STAGES[:2]:
                 run_stage(phase, plan["limits"][phase])
@@ -272,8 +289,8 @@ def train_batches(root, plan, runner, provider, through=None):
                 if not decision["focus"] or not decision["sol_usage"]["calls"]:
                     break
                 category += 1
-        if plan.get("efficiency_categories_per_stage") == MAX_CATEGORIES_PER_STAGE:
-            run_shared_stage("efficiency")
+        if (efficiency_categories := plan.get("efficiency_categories_per_stage")) is not None:
+            run_shared_stage("efficiency", efficiency_categories)
         else:
             run_stage("efficiency", plan["limits"]["efficiency"])
         end_versions.append(version)

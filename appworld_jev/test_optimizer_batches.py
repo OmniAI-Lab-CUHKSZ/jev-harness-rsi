@@ -133,7 +133,7 @@ class BatchTests(unittest.TestCase):
         plan = read(self.root / "plan.json")
         self.assertEqual(Path(plan["start_source"]), DEFAULT_VERSION)
         self.assertNotIn("repair_turns", plan)
-        self.assertEqual(plan["repair_categories_per_stage"], 2)
+        self.assertEqual(plan["repair_categories_per_stage"], 3)
         self.assertEqual(plan["efficiency_categories_per_stage"], 2)
         start = self.root / "versions/start"
         for name in FILES:
@@ -657,7 +657,8 @@ class BatchTests(unittest.TestCase):
         workflow = self.workflow({"A": ["slow binding"]}, phase="efficiency_category_2",
                                  stage_budget={"stage": "efficiency", "category_number": 2, "max_categories": 2,
                                                "turns_remaining": 2,
-                                               "accepted_category": {"kind": "saving", "focus": "redundant query"}})
+                                               "previous_categories": [{"kind": "saving", "focus": "redundant query",
+                                                                        "outcome": "accepted"}]})
         provider = Mock()
         provider.generate.side_effect = [
             (json.dumps({"action": "select", "categories": [{"name": "binding", "kind": "saving", "members": ["A/1"]}],
@@ -902,14 +903,14 @@ class BatchTests(unittest.TestCase):
     @patch("optimizer_review.review_all", return_value={})
     @patch("optimizer_campaign.run_phase")
     @patch("optimizer_batches.refresh")
-    def test_two_categories_share_one_stage_budget_and_use_the_accepted_parent(self, refreshed, phase, review):
+    def test_three_repair_categories_share_one_stage_budget_and_use_the_accepted_parent(self, refreshed, phase, review):
         plan = self.initialize()
         tasks = plan["batches"][0][:3]
         plan["batches"] = [tasks]
         runner = Mock()
         runner.run.side_effect = lambda version, tasks, seed, out: {t: row(t, version=version) for t in tasks}
         calls = []
-        usage = {"repair_1": 10, "repair_1_category_2": 7, "repair_2": 24, "efficiency": 4,
+        usage = {"repair_1": 10, "repair_1_category_2": 7, "repair_1_category_3": 4, "repair_2": 24, "efficiency": 4,
                  "efficiency_category_2": 9}
 
         def decide(root, batch, stage, parent, current, initial, history, protected, runner, provider,
@@ -918,10 +919,15 @@ class BatchTests(unittest.TestCase):
             if stage == "repair_1_category_2":
                 self.assertTrue(current[tasks[0]]["success"])
                 self.assertIn(f"{tasks[0]}@1", protected)
-                self.assertEqual(workflow.stage_budget["accepted_category"]["focus"], "repair_1")
+                self.assertEqual(workflow.stage_budget["previous_categories"][0]["focus"], "repair_1")
+            if stage == "repair_1_category_3":
+                self.assertTrue(current[tasks[1]]["success"])
+                self.assertEqual(workflow.stage_budget["max_categories"], 3)
+                self.assertEqual([item["focus"] for item in workflow.stage_budget["previous_categories"]],
+                                 ["repair_1", "repair_1_category_2"])
             if stage == "efficiency_category_2":
                 self.assertTrue(workflow.efficiency)
-                self.assertEqual(workflow.stage_budget["accepted_category"]["kind"], "saving")
+                self.assertEqual(workflow.stage_budget["previous_categories"][0]["kind"], "saving")
                 self.assertTrue(current[tasks[0]]["success"])
                 self.assertIn(f"{tasks[0]}@1", protected)
             focus = {"focus": stage, "evidence": "observed", "reuse": "program", "members": [tasks[0]+"/1"]}
@@ -940,16 +946,45 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(train_batches(self.root, plan, runner, None), ["b01_efficiency_category_2_1"])
         self.assertEqual(calls, [("repair_1", "start", 25, ()),
                                  ("repair_1_category_2", "b01_repair_1_1", 15, ("candidates", "programs")),
-                                 ("repair_2", "b01_repair_1_category_2_1", 25, ()),
+                                 ("repair_1_category_3", "b01_repair_1_category_2_1", 8, ("candidates", "programs")),
+                                 ("repair_2", "b01_repair_1_category_3_1", 25, ()),
                                  ("efficiency", "b01_repair_2_1", 25, ()),
                                  ("efficiency_category_2", "b01_efficiency_1", 21, ("candidates", "programs"))])
-        self.assertEqual([c.kwargs["previous_stage"] for c in review.call_args_list[:3]],
-                         [None, "repair_1", "repair_1_category_2"])
+        self.assertEqual([c.kwargs["previous_stage"] for c in review.call_args_list[:4]],
+                         [None, "repair_1", "repair_1_category_2", "repair_1_category_3"])
         phases = read(self.root / "rounds/b01/completed.json")["phases"]
-        self.assertEqual([(p["repair_stage"], p["category_number"], p["repair_turns_remaining"]) for p in phases[:3]],
-                         [("repair_1", 1, 15), ("repair_1", 2, 8), ("repair_2", 1, 1)])
-        self.assertEqual([(p["focus_kind"], p["efficiency_turns_remaining"]) for p in phases[3:]],
+        self.assertEqual([(p["repair_stage"], p["category_number"], p["repair_turns_remaining"]) for p in phases[:4]],
+                         [("repair_1", 1, 15), ("repair_1", 2, 8), ("repair_1", 3, 4), ("repair_2", 1, 1)])
+        self.assertEqual([(p["focus_kind"], p["efficiency_turns_remaining"]) for p in phases[4:]],
                          [("saving", 21), ("consolidation", 12)])
+
+    @patch("optimizer_review.review_all", return_value={})
+    @patch("optimizer_campaign.run_phase")
+    @patch("optimizer_batches.refresh")
+    def test_raised_category_cap_extends_the_current_stage_without_reopening_an_earlier_stage(self, refreshed,
+                                                                                                phase, _):
+        plan = self.initialize()
+        task = plan["batches"][0][0]
+        plan["batches"] = [[task]]
+        batch = self.root / "rounds/b01"
+        for name in ("repair_1", "repair_1_category_2"):
+            save(batch / name / "decision.json", {})
+        (batch / "repair_2").mkdir()
+        runner = Mock()
+        runner.run.return_value = {task: row(task)}
+        refreshed.side_effect = lambda root, runner, current, decision, out: (current, {"counts": {}})
+
+        def decide(root, batch, stage, parent, *args, **kwargs):
+            return dict(parent=parent, version=f"{batch}_{stage}_1", outcome="accepted", reason="verified",
+                        focus=None if stage == "efficiency" else {"focus": stage}, components=[], confirmed={},
+                        sol_usage={"calls": 2})
+
+        phase.side_effect = decide
+        train_batches(self.root, plan, runner, None)
+        self.assertEqual([call.args[2] for call in phase.call_args_list], [
+            "repair_1", "repair_1_category_2", "repair_2", "repair_2_category_2", "repair_2_category_3", "efficiency",
+        ])
+        self.assertEqual(phase.call_args_list[2].args[3], "b01_repair_1_category_2_1")
 
     @patch("optimizer_review.review_all", return_value={})
     @patch("optimizer_campaign.run_phase")
@@ -967,7 +1002,8 @@ class BatchTests(unittest.TestCase):
                    limits, earlier, *, workflow):
             calls.append((stage, limits["turns"]))
             if stage == "repair_1_category_2":
-                self.assertEqual(workflow.stage_budget["deferred_category"]["members"], members)
+                self.assertEqual(workflow.stage_budget["previous_categories"][0]["members"], members)
+                self.assertEqual(workflow.stage_budget["previous_categories"][0]["outcome"], "deferred")
                 self.assertEqual(earlier[-1]["blockers"]["members"], members)
             focus = None
             if stage == "repair_1":

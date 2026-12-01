@@ -119,13 +119,13 @@ to stop repair for the batch. After selecting, skip only ends work on that categ
 
 
 SHARED_STAGE = """
-The stage can address at most two categories within one shared turn budget. Work on one category in this
-attempt. Use limits.turns and stage_budget.turns_remaining for the available turns. If a category is
-blocked, report the obstacle and skip it to spend the remainder on a different category.
-When stage_budget.category_number is 2, use the preceding category outcome and try a different mechanism.
+The stage can address up to stage_budget.max_categories categories within one shared turn budget. Work on
+one category in this attempt. Use limits.turns and stage_budget.turns_remaining for the available turns.
+If a category is blocked, report the obstacle and skip it to spend the remainder on a different category.
+Use stage_budget.previous_categories to choose a different mechanism for each follow-up.
 Earlier trial blockers list the closest draft and evidence already checked. Revisit with a substantive new approach.
-In efficiency, either a saving or a consolidation may
-be selected in either attempt. The three-component allowance is cumulative across the two attempts.
+In efficiency, each attempt may select a saving or a consolidation. The three-component allowance
+is cumulative across the stage.
 Components already used in this stage are listed in components_used. If no supported improvement is
 worth attempting within the remaining turns, return {"action":"skip","reason":"why"}.
 """
@@ -404,9 +404,9 @@ class BatchWorkflow:
                              f"unknown {sorted(set(all_ids)-set(self.findings))}; total assignments {len(all_ids)}")
         name = message["selected"]
         members = by_name[name]
-        deferred = (self.stage_budget or {}).get("deferred_category", {})
-        if deferred and set(members) == set(deferred.get("members", ())):
-            raise ValueError("Select a different category from the one deferred in this stage")
+        previous = (self.stage_budget or {}).get("previous_categories", ())
+        if any(item["outcome"] == "deferred" and set(members) == set(item.get("members", ())) for item in previous):
+            raise ValueError("Select a different category from those deferred in this stage")
         chosen_kind = None
         # A saved selection may already have drafts recorded under the older grouping instructions.
         continuing = (recorded and "kind" not in recorded and recorded["focus"] == name
