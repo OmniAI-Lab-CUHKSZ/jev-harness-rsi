@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+import errno
 import json
 import os
 import random
@@ -157,14 +158,39 @@ def initialize(root, catalog, returns, seed, budget=None, source=HERE):
 
 
 @contextmanager
+def wsl_controller_lock(path):
+    distro = path.drive.rsplit("\\", 1)[-1]
+    linux_path = "/" + "/".join(path.parts[1:])
+    command = ["wsl.exe", "-d", distro, "--", "flock", "-n", linux_path,
+               "sh", "-c", "printf 'locked\\n'; cat >/dev/null"]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        if holder.stdout.readline() != b"locked\n":
+            raise RuntimeError(f"Could not acquire the AppWorld controller lock at {path}")
+        try:
+            yield
+        finally:
+            # Closing the pipe also releases the actual file lock if this controller exits.
+            holder.stdin.close()
+
+
+@contextmanager
 def single_controller(root):
     # A second process could otherwise submit the same paid turn while the first is in flight.
-    stream = (root / "controller.lock").open("a+b")
+    path = root / "controller.lock"
+    stream = path.open("a+b")
     try:
         stream.seek(0)
         if os.name == "nt":
             import msvcrt
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                if error.errno != errno.EINVAL or not path.drive.lower().startswith(("\\\\wsl.localhost\\", "\\\\wsl$\\")):
+                    raise
+                # The WSL share cannot take a Win32 byte-range lock. Lock the same file in Linux.
+                with wsl_controller_lock(path):
+                    yield
+                return
         else:
             import fcntl
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
