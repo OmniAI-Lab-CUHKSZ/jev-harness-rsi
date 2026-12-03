@@ -25,12 +25,13 @@ def observe_divergence(line, expected, args, answer, frame, advance):
     return evidence
 
 
-def impact_case(stream, row, functions):
+def impact_case(stream, row, functions, *, events=None):
     from jev_harness.schema_tools import public_value
     from jev_harness.trace_comparison import recorded_requests
 
-    folder = Path(row["folder"])
-    events = [json.loads(line) for line in (folder / "trace.jsonl").read_text(encoding="utf-8-sig").splitlines()]
+    if events is None:
+        folder = Path(row["folder"])
+        events = [json.loads(line) for line in (folder / "trace.jsonl").read_text(encoding="utf-8-sig").splitlines()]
     first = events[0]
     if first.get("task_id") != row["task_id"] or first.get("seed") != row["seed"]:
         raise ValueError("Historical trace identity does not match its row")

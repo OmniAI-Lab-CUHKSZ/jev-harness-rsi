@@ -1,0 +1,41 @@
+{
+  "programs": {
+    "money_mentions": {
+      "description": "Extract currency amounts with the original text and span.",
+      "inputs": "text",
+      "output": "money mentions"
+    },
+    "calendar_window": {
+      "description": "Resolve a relative date interval against the task clock.",
+      "inputs": "text, clock",
+      "output": "start and end dates"
+    },
+    "match_records": {
+      "description": "Match two observed record sets by equal identity fields.",
+      "inputs": "rows, keys, reference rows",
+      "output": "matched rows"
+    },
+    "filter_rows": {
+      "description": "Select rows by equality, range, or a Boolean field.",
+      "inputs": "rows, field, comparison, value",
+      "output": "selected rows"
+    },
+    "project_unique": {
+      "description": "Project a field or list field and deduplicate in input order.",
+      "inputs": "record collections, field",
+      "output": "unique values"
+    },
+    "aggregate_rows": {
+      "description": "Count records, sum a numeric field, or select its extreme.",
+      "inputs": "complete rows, field, operation",
+      "output": "number or winning records"
+    }
+  },
+  "skills": {
+    "scope": "Verify all required sources are read, ranges are correct, and objects are distinct before aggregating or batching. Reuse existing observations to avoid redundant reads.",
+    "binding": "Map object roles and field sources accurately, preserving row identity. Ensure arguments match public schemas and required fields are present in the selected scope.",
+    "progress": "Relate observed outcomes to outstanding requirements. Check for dependencies, such as missing fields or failed actions, and adjust the plan to resolve gaps before proceeding.",
+    "handoff": "Choose between reading evidence, browsing other candidates, or generating one local value/action. Avoid repeating failed actions or redundant reads; select the next logical step based on current state.",
+    "rules": {}
+  }
+}

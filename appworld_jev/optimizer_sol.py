@@ -2,6 +2,7 @@
 
 import ast
 import json
+import time
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -25,7 +26,15 @@ def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf8")
-    tmp.replace(path)
+    # Readers on a Windows network mount can briefly deny replacement of the destination.
+    for delay in (0.1, 0.3, 1.0, 3.0, None):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError as error:
+            if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                raise
+            time.sleep(delay)
 
 
 class BudgetSpent(Exception):

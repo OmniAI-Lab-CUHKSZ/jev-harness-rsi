@@ -1,7 +1,9 @@
 import ast
+import json
+from pathlib import Path
 
 from optimizer_batch_verify import matching_projection
-from optimizer_efficiency import direct_delegation, measure_finding
+from optimizer_efficiency import consolidation_evidence, direct_delegation, measure_finding
 from optimizer_evidence import ExecutionEvidence
 from optimizer_receipt_checks import check_coverage
 
@@ -18,6 +20,12 @@ def test_operation_line_requires_an_executed_call_and_complete_receipt():
     assert ExecutionEvidence(enumerate([start, output], 1)).receipt_witness(1) is None
     assert ExecutionEvidence(enumerate([start, call], 1)).receipt_witness(1) is None
     assert ExecutionEvidence(enumerate([start, call, output], 1)).receipt_witness(1) == 3
+
+    stopped = {**call, "response": {"api_calls": 0, "api_budget_hit": True, "value": "Task API budget exhausted"}}
+    index = ExecutionEvidence(enumerate([start, stopped, output], 1))
+    assert index.receipt_witness(1) is None
+    assert index.matching_call({"event": "call", "tool": "files__show", "arguments": {}}) is None
+    assert index.cites_unexecuted_call(2) and index.cites_unexecuted_call(3)
 
 
 def test_coverage_only_uses_receipts_available_before_observed_tool():
@@ -101,3 +109,44 @@ def test_consolidation_allows_output_adaptation_but_detects_specialized_traversa
     assert direct_delegation(wrapper("[{'value': v, key: v} for v in common(rows)]"), "common")
     assert not direct_delegation(wrapper("[{'value': v} for v in common(rows) if v]"), "common")
     assert not direct_delegation(wrapper("project_elsewhere(rows)"), "common")
+
+
+def test_cross_file_consolidation_observes_the_actual_receiver_on_the_old_entry_path(tmp_path, monkeypatch):
+    archive = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(archive / "deployment/src"))
+    entry = """from jev_harness.native_assembly import NativeAssembly
+from choices import extract
+from programs import values
+
+class SemanticReceiptHarness(NativeAssembly):
+    def __init__(self, environment, model, **settings):
+        self.environment = environment
+
+    def run(self, task, **kwargs):
+        self.environment.request("prepare", task_id=task)
+        self.environment.request("call", app="demo", api="submit", arguments={"answer": extract([2])})
+        values([5])
+        self.done = True
+"""
+    (tmp_path / "public_returns.json").write_text("{}", encoding="utf8")
+    for version, module, body in (("parent", "programs", "list(items)"), ("delegated", "programs", "programs.values(items)"),
+                                  ("unrelated", "decoy", "decoy.values(items)")):
+        folder = tmp_path / "versions" / version
+        folder.mkdir(parents=True)
+        (folder / "catalog.json").write_text("{}", encoding="utf8")
+        (folder / "semantic_harness.py").write_text(entry, encoding="utf8")
+        (folder / "choices.py").write_text(f"import {module}\ndef extract(items):\n    return {body}\n", encoding="utf8")
+        for file in ("programs.py", "decoy.py"):
+            (folder / file).write_text("\ndef values(items):\n    return list(items)\n", encoding="utf8")
+    events = [{"event": "task", "task_id": "fixture", "seed": 1, "instruction": "Submit the result.", "datetime": "",
+               "supervisor": {}},
+              {"event": "api", "app": "demo", "api": "submit", "arguments": {"answer": [2]}, "response": {"done": True}}]
+    (tmp_path / "trace.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf8")
+    rows = {"fixture": {"task_id": "fixture", "seed": 1, "folder": str(tmp_path), "conditions": ["Jev", {"max_model_calls": 1}]}}
+    spec = {"resource": "choices.py", "retired": "extract", "shared_resource": "programs.py", "shared": "values"}
+    for version, expected in (("delegated", "verified"), ("unrelated", "dispatch_unproven")):
+        result = consolidation_evidence(tmp_path, archive, "parent", version, rows, rows, spec)
+        assert result["status"] == expected
+        counts = result["observed"]["fixture"]["candidate"]["observed_function_calls"]
+        assert counts["shared"] >= 1
+        assert counts.get("shared_from_retired", 0) == int(version == "delegated")

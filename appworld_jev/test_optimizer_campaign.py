@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from optimizer_campaign import (CandidateError, NativeTrials, evaluate, excerpt, initialize, paired_outcomes,
-                                read, run_experiment, run_phase, score, successes, train, verify)
+                                read, run_experiment, run_phase, score, successes, trace_row, train, verify)
 from optimizer_replay import ModelUsage, PrefixModel
 from optimizer_sol import BudgetSpent, LIMITS, budgeted_turn, materialize, phase_limits, resource_text, save
 from report import landmarks
@@ -353,7 +353,7 @@ class CampaignTests(unittest.TestCase):
                 self.assertEqual(result["scores"]["spread"]["sgc"], 0)
                 self.assertEqual(result["scores"]["start"]["sgc"], 1/3)
 
-    def test_sol_can_read_prior_training_diagnoses_within_the_view_allowance(self):
+    def test_efficiency_excludes_previous_repair_diagnoses_from_stage_reads(self):
         class HistorySol(ScriptedSol):
             def generate(self, request):
                 raw, inp, out = super().generate(request)
@@ -370,12 +370,9 @@ class CampaignTests(unittest.TestCase):
         runner, sol = SimulatedTrials(self.root, {target}), HistorySol()
         sol.saw = []
         train(self.root, self.plan, runner, sol)
-        self.assertEqual(sol.saw[0]["completed_training_stages"], 1)
+        self.assertEqual(sol.saw[0]["completed_training_stages"], 0)
         window = sol.saw[1]["requested_evidence"][0]
-        previous = json.loads(window["excerpt"])
-        self.assertEqual((window["completed_stages"], previous["phase"], previous["targets"],
-                          previous["version"]), (1, "repair", [target], "b01_repair_1"))
-        self.assertEqual(previous["evidence"], "training trajectory")
+        self.assertEqual((window["completed_stages"], window["excerpt"]), (0, ""))
         self.assertEqual(sol.saw[2]["focus"]["reuse"]["runtime_bindings"], ["records", "field"])
         self.assertEqual(sol.saw[2]["remaining_budget"]["reads"], 15)
         receipt = read(self.root / "rounds/b01/efficiency/decision.json")
@@ -583,6 +580,55 @@ class CampaignTests(unittest.TestCase):
                     self.assertEqual(verification["protected"], 1)
                 else:
                     self.assertFalse((folder / "verification.json").exists())
+
+    def test_direct_draft_returns_variant_evidence_and_allows_more_probes_before_verification(self):
+        class Runner(SimulatedTrials):
+            def probe(self, version, row, request):
+                return json.dumps({"enumerated": request["wording"] == "second", "computed": True})
+
+        class Sol(ScriptedSol):
+            def generate(self, request):
+                seen.append(json.loads(json.dumps(request)))
+                if request["turn"] == 3:
+                    reply = {"action": "probe", "probes": [{**case, "wording": "second"}]}
+                elif request["turn"] == 4:
+                    reply = {"action": "verify"}
+                else:
+                    raw, _, _ = super().generate(request)
+                    reply = json.loads(raw)
+                    if request["turn"] == 2:
+                        reply["probes"] = [case]
+                return json.dumps(reply), 10, 1
+
+        seen = []
+        case = {"task": "target", "before": 2, "wording": "first",
+                "expect": {"enumerated": True, "computed": 1, "same_computed_as_recorded": True}}
+        runner = Runner(self.root, {"target"})
+        current = runner.run("start", ["target", "old"], 3, self.root / "example")
+        decision = run_phase(self.root, "b02", "repair", "start", current, current, {}, successes(current),
+                             runner, Sol(), {"turns": 4})
+        first, second = (payload["requested_evidence"][0] for payload in seen[2:])
+        self.assertEqual(first["prefix_comparisons"][0]["expectation_result"],
+                         {"enumerated": "different", "computed": "different", "same_computed_as_recorded": "unmeasured"})
+        self.assertEqual(second["prefix_comparisons"][0]["expectation_result"]["enumerated"], "matched")
+        for payload, page in zip(seen[2:], [first, second]):
+            self.assertEqual(payload["pending_preview"], "b02_repair_1")
+            self.assertFalse(payload["draft_history"])
+            self.assertIn(page["read"], payload["last_draft"]["probe_reads"])
+            archive = self.root / "rounds" / page["read"]["trial"]
+            self.assertEqual(read(archive)["prefix_comparisons"], page["prefix_comparisons"])
+        self.assertEqual((decision["outcome"], decision["drafts"], decision["sol_usage"]["probes"]),
+                         ("accepted", 1, 2))
+
+    def test_probe_and_excerpt_resolve_the_exact_earlier_review(self):
+        case = {"case": "b01/repair_1/song_1", "task": "song_1", "folder": "earlier", "seed": 4}
+        origins = {"current": {"song_1": {"folder": "later"}}, "repair_history": {"song_1": case}}
+        request = {"origin": "reviewed", "case": case["case"]}
+        self.assertEqual(trace_row(request, origins)["folder"], "earlier")
+        with self.assertRaises(ValueError):
+            trace_row({**request, "task": "song_2"}, origins)
+        with self.assertRaises(ValueError):
+            trace_row(request, {"current": origins["current"]})
 
     def test_read_and_probe_budgets_cover_paging_previews_and_resume(self):
         class Trials(SimulatedTrials):

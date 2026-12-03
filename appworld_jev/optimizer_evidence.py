@@ -8,6 +8,11 @@ from optimizer_retention import equal
 from optimizer_tools import compact_value, public_event
 
 
+def no_official_call(event):
+    response = event.get("response", {})
+    return response.get("api_calls") == 0 or response.get("value", response.get("output")) == "Task API budget exhausted"
+
+
 def public_operations(events):
     operations = {}
     current = None
@@ -158,13 +163,36 @@ class ExecutionEvidence:
     def receipt_witness(self, line):
         """Resolve an operation start to its executed, complete receipt if available."""
         operation = self.api_sites.get(line)
-        if not operation or operation["start"] != line or not operation["calls"]:
+        if (not operation or operation["start"] != line or not operation["calls"]
+                or any(no_official_call(call) for _, call in operation["calls"])):
             return None
         receipt = operation["receipt"]
         if (not receipt or receipt[1].get("complete") is not True
                 or receipt[0] <= operation["calls"][-1][0]):
             return None
         return receipt[0]
+
+    def matching_call(self, checkpoint):
+        """Locate an actual call with the pending request's public binding."""
+        arguments = checkpoint.get("arguments")
+        if checkpoint.get("event") != "call" or not isinstance(arguments, dict):
+            return None
+        arguments = {k: v for k, v in arguments.items() if k != "raise_on_failure"}
+        matches = [line for op in self.tools.get(checkpoint.get("tool"), ()) for line, call in op["calls"]
+                   if equal(call["arguments"], arguments) and not no_official_call(call)]
+        return matches[0] if len(matches) == 1 else None
+
+    def cites_unexecuted_call(self, line):
+        event = self.events.get(line, {})
+        if event.get("event") == "api":
+            return no_official_call(event)
+        operation = self.api_sites.get(line)
+        if not operation:
+            return False
+        calls = [call for n, call in operation["calls"] if n < line]
+        if event.get("event") == "native_effect":
+            return bool(calls) and no_official_call(calls[-1])
+        return event.get("event") == "native_observation" and any(no_official_call(call) for call in calls)
 
     def receipt_before(self, ref, line):
         receipt = self.by_ref.get(base_ref(ref))
@@ -204,8 +232,12 @@ class ExecutionEvidence:
             result = {"line": site, "tool": op["tool"], "calls": len(op["calls"]),
                       "inputs": self.describe_refs(op["sources"], site, keywords)}
             samples = op["calls"] if len(op["calls"]) <= 3 else [*op["calls"][:2], op["calls"][-1]]
+            selected = next(((n, call) for n, call in op["calls"] if n == line), None)
+            if selected and selected not in samples:
+                samples = sorted([*samples, selected], key=lambda item: item[0])
             result["observed_calls"] = [{"line": n, "args": compact_value(call["arguments"], 260),
                                          "done": call["response"].get("done"),
+                                         **{k: call["response"][k] for k in ("api_calls", "api_budget_hit") if k in call["response"]},
                                          "response": compact_value(call["response"].get(
                                              "value", call["response"].get("output")), 240)} for n, call in samples]
             if op["receipt"]:

@@ -20,6 +20,12 @@ of that receipt. Dotted field paths are supported. Checks apply to the first ope
 fail at the cited parent operation. Describe only the chosen defect. Leave independent writes, reads and
 other failures to their own findings. If semantics or an alternative route require interpretation, omit checks.
 
+When the entire finding is which tool and arguments must be dispatched FIRST, even if the official API
+returns an error, set "dispatch":"first" on a tool check. For example, {"tool":"app__list_items",
+"args":{"folder":"incoming"},"dispatch":"first"}. This examines the first actual non-session call.
+It proves neither a successful operation nor any returned data or writes. Use the ordinary receipt,
+coverage or effect conditions whenever those are part of the selected requirement.
+
 For a projection, collection scope, or join, compare complete public receipts by key. Example:
 {"coverage":{"expected":[{"source":"file_system__show_directory","keys":[""]}],
  "actual":[{"source":"file_system__show_file","keys":["path"],"fields":["created_at"],"occurrence":"all"}],
@@ -120,8 +126,8 @@ def normalize_checks(specs, *, program_names=()):
         if isinstance(spec, dict) and set(spec) == {"transition"}:
             normalized.append({"transition": validate_transition(spec["transition"])})
             continue
-        if not isinstance(spec, dict) or set(spec) - {"tool", "args", "omit", "complete", "fields", "occurrence"}:
-            raise ValueError("Use only tool, args, omit, complete, fields and occurrence")
+        if not isinstance(spec, dict) or set(spec) - {"tool", "args", "omit", "complete", "fields", "occurrence", "dispatch"}:
+            raise ValueError("Use tool, args, omit, complete, fields, occurrence or a first-dispatch check")
         name = spec.get("tool")
         if not isinstance(name, str) or "__" not in name or not all(name.split("__", 1)):
             raise ValueError("Name a public app__api")
@@ -131,6 +137,11 @@ def normalize_checks(specs, *, program_names=()):
         if any(not isinstance(names, list) or not all(isinstance(s, str) and s for s in names)
                for names in (omit, fields)) or set(omit) & args.keys():
             raise ValueError("Use lists of field names and check each argument only once")
+        if "dispatch" in spec:
+            if spec["dispatch"] != "first" or set(spec) - {"dispatch", "tool", "args", "omit"}:
+                raise ValueError('Use "dispatch":"first" with tool and optionally args or omit')
+            normalized.append(spec)
+            continue
         if ("complete" in spec and spec["complete"] is not True) or not (args or omit or fields or spec.get("complete")):
             raise ValueError("Check arguments, receipt completeness or fields")
         number = spec.get("occurrence", 1)
@@ -151,12 +162,41 @@ def nonempty_field(row, name):
     return field_at(row, name) not in (None, "", [], {})
 
 
+def check_first_dispatch(spec, evidence, defaults):
+    report = {"kind": "first_dispatch", "tool": spec["tool"], "passed": None}
+    for line, event in evidence.events.items():
+        if event["event"] == "tool_batch":
+            return {**report, "reason": "opaque tool batch precedes the first visible call", "call_line": line}
+        if event["event"] != "api" or event.get("node") == "session":
+            continue
+        response = event.get("response", {})
+        value = response.get("value", response.get("output"))
+        tool = event["app"] + "__" + event["api"]
+        raw = event["arguments"]
+        report.update(call_line=line, operation_line=evidence.site(line), observed_tool=tool,
+                      arguments=compact_value(raw, 550), result=compact_value(value, 350),
+                      api_calls=response.get("api_calls"))
+        if (type(report["api_calls"]) is not int or report["api_calls"] != 1
+                or not ({"value", "output"} & response.keys()) or value == "Task API budget exhausted"):
+            return {**report, "reason": "the first call record does not establish dispatch to the official API"}
+        arguments = {**defaults.get(tool, {}), **raw}
+        wrong = [k for k, v in spec.get("args", {}).items() if k not in arguments or not equal(arguments[k], v)]
+        unwanted = sorted(set(spec.get("omit", ())) & raw.keys())
+        problems = ([{"line": line, "observed_tool": tool, "wrong_arguments": wrong, "unwanted_arguments": unwanted}]
+                    if tool != spec["tool"] or wrong or unwanted else [])
+        return {**report, "passed": not problems, "problems": problems}
+    return {**report, "reason": "no actual non-session API call was observed"}
+
+
 def evaluate_checks(specs, operations, defaults, official, *, events=(), finding=None, evidence=None, replay=None):
     evidence = evidence if evidence is not None else ExecutionEvidence(events)
     if operations is None:
         operations = {} if evidence.hidden_calls else evidence.tools
     outcomes = []
     for spec in specs:
+        if "dispatch" in spec:
+            outcomes.append(check_first_dispatch(spec, evidence, defaults))
+            continue
         if "coverage" in spec:
             outcomes.append(check_coverage(spec["coverage"], events, finding, evidence=evidence))
             continue
@@ -220,5 +260,5 @@ def observed_failure(finding, checks):
     """A generic check is usable only if it witnesses the stated failure on the original trace."""
     return any(outcome["passed"] is False and (
         finding["start"] <= outcome["operation_line"] <= finding["end"] or
-        any(finding["start"] <= problem["line"] <= finding["end"] for problem in outcome["problems"]))
+        any(finding["start"] <= problem["line"] <= finding["end"] for problem in outcome.get("problems", ())))
         for outcome in checks)

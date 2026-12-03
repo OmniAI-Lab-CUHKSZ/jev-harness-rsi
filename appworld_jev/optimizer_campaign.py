@@ -16,12 +16,42 @@ from pathlib import Path
 from active_version import DEFAULT_HISTORY, DEFAULT_RETURNS, DEFAULT_VERSION
 from optimizer_sol import (BudgetSpent, EFFORT, FILES, LIMITS, MODEL, RESOURCES, ResponsesSol,
                            budgeted_turn, materialize, phase_kind, phase_limits, resource_text, save)
-from optimizer_tools import (ARCHIVE, SPLIT, execution_highlights, official_check_summary, public_event, read,
-                             target_execution_feedback, training_trace)
+from optimizer_tools import (ARCHIVE, SPLIT, TRAINING_SPLIT_ENV, compact_value, evidence_page, execution_highlights, official_check_summary,
+                             public_event, read, target_execution_feedback, training_trace)
 from report import TOTAL_FIELDS, collect, summarize
 
 
 HERE = Path(__file__).resolve().parent
+VARIANT_PROBES = """
+When drafting a change to program availability or a binding, design examples that could expose a narrow entry.
+Attach up to two probes to the edits. Try an independently worded request or another task category with
+different sources, keys or value types. Use a nearby contrary intent or incomplete input where that distinction
+matters. State the expected behavior before running the example. For contextual alternatives, offering a choice
+can be legitimate even when the user would not select it. Probe the behavior the candidate builder actually owns.
+If widening eligibility adds a competing operation, try the opposite intent on equally complete inputs. Compare
+binding_rank for the intended and competing bindings. This rank is in the program pool before Jev's ballot.
+Each probe names a training task and a line (before). For a direct program test, include its binding.
+For a live choice, leave the binding to Jev. Use wording to replace the requirement.
+Use a different current or previously opened training case when suitable. During repair a reviewed case is
+addressable as {"origin":"reviewed","case":"BATCH/PHASE/TASK","before":20,...}. To invent a different category
+locally, give wording and synthetic_receipts: an array of {ref,source,value,complete,scope?} replacing ALL prefix
+receipts. Its clock comes from the named training prefix. For a pure program, optional expect keys are
+enumerated (boolean), computed (exact JSON), and same_computed_as_recorded (boolean). Compare the parent and
+draft on identical test inputs. The recorded_binding field shows the same binding on the unmodified prefix.
+The direct binding test measures candidate enumeration and computation. Downstream effects, official success
+and old-task protection are assessed on real executions. Do not count invented
+examples as independent training or held-out successes. Avoid extra probes for an unrelated code change.
+For a semantic choice use "choose":true on a probe. The version runs its normal action loop with a fresh
+goal, the supplied public receipts and live Jev. No expected binding or family is shown to Jev. Read choices,
+selected_binding and selected_output for actual pure execution, or selected_tool and selected_arguments for a
+proposed API call. The probe stops before a world call or open generation. "expect" can compare these fields.
+This is a conditional decision test. Official trials provide the preceding history and downstream world effects.
+A draft carrying probes returns their observations to your next turn before official verification. Explain any
+consequential mismatch; revise with base:"draft", run more comparisons with {"action":"probe","probes":[...]},
+or verify the pending version with {"action":"verify"}. A draft without probes goes straight to verification.
+Use probes before your last turn if you want to act on their results. At the turn limit an outstanding runnable
+preview proceeds to normal verification.
+"""
 PROTOCOL = """
 Return one JSON object per turn. Read only supplied training evidence. Drafts start from the phase parent by default.
 The current protocol takes precedence over older campaign instructions. Each message costs one Sol turn.
@@ -86,10 +116,10 @@ To preview an edit first, use action "preview" with the same fields as "draft". 
 parent and this draft on those training prefixes. Use a different observed shape or a nearby case outside the proposed
 scope when a relevant training prefix is available. Use a cheap preview to check a mechanical hypothesis before a
 full task run. {"action":"verify"} tests those exact edits on target and retention tasks. To revise, send
-another "preview" or "draft". A direct "draft" builds and tests in one turn.
+another "preview" or "draft".
 When the Sol budget ends, the controller verifies the last pending valid preview itself.
 skip: {"action":"skip","reason":"..."} discards pending previews and retains the phase parent. Diagnose before editing.
-"""
+""" + VARIANT_PROBES
 
 
 def ids_for(split, role):
@@ -143,15 +173,30 @@ def single_controller(root):
         stream.close()
 
 
-def probe_prefix(root, archive, version, row, request):
+def probe_prefix(root, archive, version, row, request, *, service=None):
     code = root / "versions" / version
-    job = subprocess.run([sys.executable, str(HERE / "optimizer_tools.py"), "probe",
+    command = [sys.executable, str(HERE / "optimizer_tools.py"), "probe",
                           "--version-dir", str(code), "--catalog", str(code / "catalog.json"),
                           "--run", str(Path(row["folder"]).parent), "--task", row["task_id"],
                           "--before", str(request["before"]), "--binding", json.dumps(request.get("binding")),
-                          "--archive-root", str(archive)], text=True, encoding="utf8", capture_output=True,
-                         env=runner_env())
-    return (job.stdout if job.returncode == 0 else job.stderr)[-5000:]
+                          "--archive-root", str(archive)]
+    if "wording" in request:
+        command.extend(["--wording", request["wording"]])
+    if request.get("choose") is True:
+        if service is None:
+            raise ValueError("A live Jev choice needs an available inference service")
+        command.extend(["--live-choice", *service, "--returns", str(root / "public_returns.json")])
+    input_data = None
+    if "synthetic_receipts" in request:
+        if not isinstance(request["synthetic_receipts"], list):
+            raise ValueError("synthetic_receipts must be a list")
+        command.append("--synthetic-receipts")
+        input_data = json.dumps(request["synthetic_receipts"], ensure_ascii=False)
+    job = subprocess.run(command, input=input_data, text=True, encoding="utf8", capture_output=True, env=runner_env())
+    if job.returncode:
+        return json.dumps({"execution_error": job.stderr or job.stdout, "exit_code": job.returncode},
+                          ensure_ascii=False)
+    return job.stdout
 
 
 class NativeTrials:
@@ -223,7 +268,8 @@ class NativeTrials:
         return rows
 
     def probe(self, version, row, request):
-        return probe_prefix(self.root, self.archive, version, row, request)
+        return probe_prefix(self.root, self.archive, version, row, request,
+                            service=(self.node, self.ports.split(",")[0]))
 
     def judge(self, request, out):
         from jev_harness.transport import Worker
@@ -293,8 +339,8 @@ def training_case(row):
     if checks := official_check_summary(row):
         case["official_checks"] = checks
     _, trace = execution_highlights(row)
-    landmarks = ("first_api_error", "last_feedback", "execution_error", "last_choice", "last_data_operation",
-                 "writes", "submission")
+    landmarks = ("first_api_error", "last_feedback", "repeated_feedback", "execution_error", "last_choice", "last_data_operation",
+                 "writes", "confirmed_writes_by_tool", "submission")
     case["observed"] = {k: trace[k] for k in landmarks if k in trace}
     return case
 
@@ -385,29 +431,33 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
             by_seed[row["seed"]][row["task_id"]] = row
     outcomes = defaultdict(int)
     losses, unresolved = {}, {}
+    checked_steps = {key: {"status": "official_success", "success": True,
+                           **{k: checked[key][k] for k in ("task_id", "seed", "version") if k in checked[key]}}
+                     for key in protected if key in checked}
     judgments_reused = 0
     for old_seed, group in sorted(by_seed.items()):
         rows = runner.retain(parent, version, group, out / f"local_{old_seed}")
         for task, original in group.items():
             key, row = pair_key(original), rows[task]
+            checked_steps[key] = row
             if pair_key(row) != key or row["status"] not in {
                     "unchanged", "same_effect", "valid_alternative", "undetermined", "regression"}:
                 raise ValueError(f"Incomplete local comparison for {key}")
             outcomes[row["status"]] += 1
             judgments_reused += row.get("reused_local_judgments", 0)
             if row["status"] == "regression":
-                losses[key] = {k: v for k, v in row.items() if k != "judgment_basis"}
+                losses[key] = row
             elif row["status"] == "undetermined":
-                unresolved[key] = {k: v for k, v in row.items() if k != "judgment_basis"}
+                unresolved[key] = row
     evidence.update(protected=len(protected), local_outcomes=dict(outcomes), lost=list(losses),
-                    undetermined=list(unresolved), local_feedback=list(losses.values())[:4] + list(unresolved.values())[:2])
+                    undetermined=list(unresolved), local_feedback=[*losses.values(), *unresolved.values()])
     if judgments_reused:
         evidence["reused_local_judgments"] = judgments_reused
     if losses:
-        return False, trials, {}, {**evidence, "reason": "first step regressed on a protected task",
+        return False, trials, {}, {**evidence, "protected_results": checked_steps, "reason": "first step regressed on a protected task",
                                   "next_action": "repair_first_divergent_action_on_protected_task"}
     if require_determined and unresolved:
-        return False, trials, {}, {**evidence, "reason": "first affected step on a protected task remains unresolved",
+        return False, trials, {}, {**evidence, "protected_results": checked_steps, "reason": "first affected step on a protected task remains unresolved",
                                   "next_action": "settle_protected_prefix_or_defer_without_retesting_target_findings"}
     # Local verdicts never become official successes or replace a complete reference trajectory.
     return True, trials, {**protected, **checked}, {**evidence, "reason": "verified"}
@@ -428,29 +478,99 @@ def matching_successes(rows, query):
     return [matches[t] for t in sorted(matches)]
 
 
+def trial_sources(path):
+    manifest = path.with_name("evidence_sources.json")
+    if manifest.is_file():
+        return read(manifest)
+    if path.name != "verification.json":
+        return {}
+    draft = path.parent.parent if path.parent.name.startswith("recheck_") else path.parent
+    stage, batch = draft.parent, draft.parent.parent
+    candidate = draft / "targets" / "rows.json"
+    sources = {"draft": read(candidate)} if candidate.is_file() else {}
+    phase_order = read(batch / "completed.json")["phases"] if (batch / "completed.json").is_file() else []
+    before = batch / "initial" / "rows.json"
+    for entry in phase_order:
+        if entry["phase"] == stage.name:
+            break
+        before = batch / entry["phase"] / "after_patch" / "rows.json"
+    else:
+        before = batch / "initial" / "rows.json" if stage.name == "repair_1" else None
+    if before and before.is_file() and "draft" in sources:
+        sources["current"] = {k: v for k, v in read(before).items() if k in sources["draft"]}
+    if path.is_file():
+        evidence = read(path)
+        keys = set(evidence.get("lost", ())) | set(evidence.get("undetermined", ())) | set(evidence.get("protected_results", ()))
+        for key in sorted(keys):
+            task, _, seed = key.rpartition("@")
+            if not task or not seed.isdigit():
+                continue
+            local = path.parent / ("local_" + seed)
+            for spec in (local / task / "comparison.json", local / "comparison.json"):
+                if spec.is_file() and (row := read(spec).get("references", {}).get(task)) and "folder" in row:
+                    sources.setdefault("protected", {})[key] = {**row, "task_id": task}
+                    break
+    return sources
+
+
+def trace_row(request, origins):
+    origin = request.get("origin", "current")
+    if origin == "reviewed":
+        for case in origins.get("repair_history", {}).values():
+            if case["case"] == request.get("case") and case["task"] == request.get("task", case["task"]):
+                return {**case, "task_id": case["task"]}
+        raise ValueError("Choose an available earlier training review with its matching case and task")
+    if origin not in ("current", "initial", "history", "protected", "draft"):
+        raise ValueError("Choose an available training trace origin")
+    return origins[origin][request["task"]]
+
+
 def excerpt(read_request, version, origins):
     start = max(1, int(read_request.get("start", 1)))
     count = max(1, min(120, int(read_request.get("lines", 20))))
-    offset = max(0, int(read_request.get("offset", 0)))
+    trial = read_request.get("trial")
+    if trial is not None:
+        path = origins["trial_files"][trial]
+        if read_request.get("index") == "verification_sources":
+            manifest = trial_sources(path)
+            reads = {side: {task: {"origin": side, "trial": trial, "task": task, "start": 1} for task in rows}
+                     for side, rows in manifest.items()}
+            return evidence_page(read_request, json.dumps(reads, ensure_ascii=False, indent=2))
+        if read_request.get("index") != "verification":
+            sources = trial_sources(path)
+            side = read_request.get("origin", "draft")
+            origins = {side: sources[side]}
+    more_lines = None
     if read_request.get("index") == "successes":
         matches = matching_successes(origins["protected"], read_request.get("query", ""))
         content = "\n".join(matches[start - 1:start - 1 + count])
-        return {"request": read_request, "matching_tasks": len(matches), "chars": len(content),
-                "excerpt": content[offset:offset + 10000]}
+        return evidence_page(read_request, content, matching_tasks=len(matches),
+                             more_lines=start + count if start + count <= len(matches) else None)
     if read_request.get("index") == "stages":
         stages = origins["stages"]
         content = "\n".join(json.dumps(stage, ensure_ascii=False) for stage in stages[start - 1:start - 1 + count])
-        return {"request": read_request, "completed_stages": len(stages), "chars": len(content),
-                "excerpt": content[offset:offset + 10000]}
+        return evidence_page(read_request, content, completed_stages=len(stages),
+                             more_lines=start + count if start + count <= len(stages) else None)
+    if read_request.get("index") == "incoming":
+        tasks = origins["incoming"][read_request["version"]]
+        rows = [(task, record) for task, record in tasks.items()
+                if read_request.get("task", task) == task]
+        content = "\n".join(json.dumps([t, r], ensure_ascii=False) for t, r in rows[start - 1:start - 1 + count])
+        return evidence_page(read_request, content, more_lines=start + count if start + count <= len(rows) else None)
+    if read_request.get("index") == "repair_history":
+        from optimizer_repair_history import search_reviews
+        return search_reviews(read_request, origins["repair_history"], start, count)
     if read_request.get("index") == "verification":
-        record = read(origins["verifications"][read_request["draft"]])
+        record = read(path if trial is not None else origins["verifications"][read_request["draft"]])
         for key in ("section", "entry", "field"):
             if key in read_request:
                 record = record[read_request[key]]
         content = json.dumps(record, ensure_ascii=False, indent=2)
         if "start" in read_request or "lines" in read_request:
-            content = "\n".join(content.splitlines()[start - 1:start - 1 + count])
-        return {"request": read_request, "chars": len(content), "excerpt": content[offset:offset + 10000]}
+            all_lines = content.splitlines()
+            more_lines = start + count if start + count <= len(all_lines) else None
+            content = "\n".join(all_lines[start - 1:start - 1 + count])
+        return evidence_page(read_request, content, more_lines=more_lines)
     if "resource" in read_request:
         source = resource_text(version, read_request["resource"])
         if symbol := read_request.get("symbol"):
@@ -462,18 +582,23 @@ def excerpt(read_request, version, origins):
             start = node.lineno + start - 1
             count = min(count, node.end_lineno - start + 1) if "lines" in read_request else node.end_lineno - start + 1
             count = max(0, count)
-        lines = source.splitlines()[start - 1:start - 1 + count]
+        all_lines = source.splitlines()
+        last = node.end_lineno if symbol else len(all_lines)
+        if start + count <= last:
+            more_lines = int(read_request.get("start", 1)) + count
+        lines = all_lines[start - 1:start - 1 + count]
         content = "\n".join(f"{i} {line}" for i, line in enumerate(lines, start))
     else:
-        row = origins[read_request.get("origin", "current")][read_request["task"]]
+        row = trace_row(read_request, origins)
         lines = []
         for n, event in training_trace(Path(row["folder"]).parent, row["task_id"]):
             if n >= start + count:
+                more_lines = start + count
                 break
             if n >= start and (item := public_event(event)):
                 lines.append(f"{n} " + json.dumps(item, ensure_ascii=False))
         content = "\n".join(lines)
-    return {"request": read_request, "chars": len(content), "excerpt": content[offset:offset + 10000]}
+    return evidence_page(read_request, content, more_lines=more_lines)
 
 
 def source_index(version):
@@ -515,7 +640,11 @@ def inspect_windows(requests, path, code, draft_code, origins, windows):
         if "id" in req:
             keys.append(known_by_id.get(str(req["id"])))
         else:
-            keys.append((source.name, json.dumps(req, sort_keys=True)))
+            identity = req
+            if req.get("index") == "verification" and "trial" not in req:
+                # The numeric shorthand denotes the latest recheck; only that file is reusable.
+                identity = {**req, "recorded_at": str(origins["verifications"].get(req.get("draft")))}
+            keys.append((source.name, json.dumps(identity, sort_keys=True)))
 
     def get_excerpts():
         output = []
@@ -527,7 +656,7 @@ def inspect_windows(requests, path, code, draft_code, origins, windows):
                     output.append(windows[key])
                 else:
                     output.append(excerpt(req, source, origins))
-            except (KeyError, IndexError, TypeError, ValueError) as exc:
+            except (KeyError, IndexError, TypeError, ValueError, OSError) as exc:
                 output.append({"request": req, "error": str(exc)})
         return output
 
@@ -547,7 +676,7 @@ def turn_work(turn, total, focus, pending, last_trial_turn):
         return ("Diagnose now from the available evidence; attach any further reads."
                 if turn >= max(1, total // 4) else "Compare the cases and diagnose one focus.")
     if pending:
-        return "Verify the runnable preview, or revise it and run the new draft."
+        return "Use the returned comparisons to revise, compare a different example, or verify the pending preview."
     if last_trial_turn is None:
         return ("Run the first official draft now; attach any further reads."
                 if turn >= max(2, total // 3) else "Build the first executable draft for the chosen focus.")
@@ -556,14 +685,56 @@ def turn_work(turn, total, focus, pending, last_trial_turn):
     return "Use the official feedback to revise the draft. Preserve parts already verified by the trial."
 
 
+def probe_expectations(result, expected):
+    from optimizer_retention import equal
+
+    facts = {k: result[k] for k in ("enumerated", "computed") if k in result}
+    decision = result.get("live_choice", {})
+    facts.update({k: decision[k] for k in ("outcome", "selected_program", "selected_binding", "selected_output",
+                                           "selected_tool", "selected_arguments") if k in decision})
+    recorded = result.get("recorded_binding", {})
+    if "computed" in result and "computed" in recorded:
+        facts["same_computed_as_recorded"] = equal(result["computed"], recorded["computed"])
+    comparison = {}
+    for key, wanted in expected.items():
+        if key not in facts:
+            comparison[key] = "unmeasured"
+        else:
+            comparison[key] = "matched" if equal(facts[key], wanted) else "different"
+    return comparison
+
+
 def preview_edits(runner, parent, version, message, origins):
     comparisons = []
     for probe in message.get("probes", []):
-        row = origins[probe.get("origin", "current")][probe["task"]]
-        comparisons.append({"probe": probe, "parent": runner.probe(parent, row, probe),
-                            "draft": runner.probe(version, row, probe)})
-    return {"version": version, "resources": list(dict.fromkeys(e["resource"] for e in message["edits"])),
+        comparison = {"probe": probe}
+        comparisons.append(comparison)
+        try:
+            row = trace_row(probe, origins)
+            for side, code in (("parent", parent), ("draft", version)):
+                result = runner.probe(code, row, probe)
+                if isinstance(result, str):
+                    try:
+                        result = json.loads(result)
+                    except json.JSONDecodeError:
+                        pass
+                comparison[side] = result
+            if isinstance(probe.get("expect"), dict):
+                observed = comparison["draft"]
+                comparison["expectation_result"] = probe_expectations(
+                    observed if isinstance(observed, dict) else {}, probe["expect"])
+        except (KeyError, TypeError, ValueError) as exc:
+            comparison["error"] = str(exc)
+    return {"version": version, "resources": list(dict.fromkeys(e["resource"] for e in message.get("edits", []))),
+            "review_before_trial": True,
             "prefix_comparisons": comparisons}
+
+
+def saved_preview(root, path, runner, parent, version, message, origins):
+    preview = saved_feedback(path, lambda: preview_edits(runner, parent, version, message, origins))
+    ref = path.relative_to(root / "rounds").as_posix()
+    origins["trial_files"][ref] = path
+    return {**preview, "read": {"index": "verification", "trial": ref}}
 
 
 def run_phase(root, batch, phase, parent, current, initial, history, protected, runner, provider, limits, earlier=(),
@@ -580,6 +751,9 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
     if workflow and not workflow.findings and eligible:
         eligible.clear()
         reason = "no actionable opportunity in the individual reviews"
+    if workflow and workflow.required_kind and not workflow.has_untried_opportunity():
+        eligible.clear()
+        reason = f"No untried {workflow.required_kind} finding on the current successful traces"
     chosen, confirmed = parent, {}
     focus, used, drafts = None, list(workflow.components_used) if workflow else [], 0
     draft_limit = limits.get("drafts", limits["turns"])
@@ -588,21 +762,39 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
     notes, latest_edit, pending = [], None, None
     reply_data, last_feedback, draft_rows = [], {}, {}
     verification_files = {}
+    trial_files, last_failed_trial = {}, None
     earlier_verification = latest_complete = None
     windows, attempts, proposals = {}, [], {}
+    preparation_failures = []
     attempted_rechecks = {}
+    duplicate_notices = set()
     last_trial_turn = None
     budget_key = None
     if eligible:
         code = root / "versions" / parent
         instructions = workflow.instructions if workflow else (root / "sol_instructions.md").read_text(encoding="utf8") + "\n" + PROTOCOL
-        info = {"batch": batch, "phase": phase, "limits": limits, "current": list(map(training_case, current.values())),
-                "previous_successes": sorted(protected), "history_task_ids": sorted(history),
-                "completed_training_stages": len(earlier), "resources": list(RESOURCES), "symbols": source_index(code)}
+        sources = {"current": current, "initial": initial, "history": history, "protected": references}
+        visible_stages = earlier
+        if efficiency:
+            sources = {origin: {key: row for key, row in rows.items() if row["success"]}
+                       for origin, rows in sources.items()}
+            visible_stages = [{k: s[k] for k in ("batch", "phase", "focus", "focus_kind", "targets", "outcome", "trial_records", "accepted_trial")
+                               if k in s} for s in earlier if s["phase"].startswith("efficiency")]
+        info = {"batch": batch, "phase": phase, "limits": limits,
+                "current": list(map(training_case, sources["current"].values())),
+                "previous_successes": sorted(sources["protected"]), "history_task_ids": sorted(sources["history"]),
+                "completed_training_stages": len(visible_stages), "resources": list(RESOURCES), "symbols": source_index(code)}
         if workflow:
             info["reviewed_findings"] = workflow.findings
-            if blockers := [{"phase": stage["phase"], "focus": stage["focus"], **stage["blockers"]}
-                            for stage in earlier if stage["batch"] == batch and stage.get("blockers")]:
+            for stage in visible_stages:
+                for ref in stage.get("trial_records", ()):
+                    trial_files[ref] = root / "rounds" / ref
+                if ref := stage.get("accepted_trial"):
+                    trial_files[ref] = root / "rounds" / ref
+            if not efficiency and (blockers := [{"phase": stage["phase"], "focus": stage["focus"], **stage["blockers"],
+                                                "read_trials": [{"index": "verification", "trial": ref}
+                                                                for ref in stage.get("trial_records", ())]}
+                                               for stage in earlier if stage["batch"] == batch and stage.get("blockers")]):
                 info["earlier_trial_blockers"] = blockers
             if workflow.stage_budget is not None:
                 budget_key = "stage_budget"
@@ -617,9 +809,12 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                         for s in earlier if s["batch"] == batch and s["phase"].startswith("repair_")]}
         # The final controller step may verify an already paid-for preview after the last Sol turn.
         for turn in range(1, limits["turns"] + 2):
-            origins = {"current": current, "initial": initial, "history": history,
-                       "protected": references, "draft": draft_rows, "stages": earlier,
-                       "verifications": verification_files}
+            origins = {**sources, "draft": draft_rows, "stages": visible_stages, "verifications": verification_files,
+                       "trial_files": trial_files}
+            if workflow and not efficiency:
+                origins["repair_history"] = workflow.repair_history
+            if workflow and not efficiency and workflow.incoming_feedback:
+                origins["incoming"] = workflow.incoming_feedback.get("by_version", {})
             remaining = {"turns_including_this": max(0, limits["turns"] - turn + 1)}
             for name, consumed in (("reads", reads_used), ("probes", probes_used), ("drafts", drafts)):
                 if name in limits:
@@ -634,20 +829,34 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 if focus:
                     payload["reviewed_findings"] = [workflow.findings[key] for key in focus["members"]]
                     payload["class_trajectory_excerpts"] = workflow.selected_evidence
+                    if workflow.selected_sites:
+                        payload["focused_sites"] = workflow.selected_sites
                     payload["current"] = [{k: current[t][k] for k in ("task_id", "instruction", "success")}
                                           for t in focus["targets"]]
-                    payload["latest_verification"] = workflow.feedback_for_sol(last_feedback, earlier_verification)
+                    if last_failed_trial is not None:
+                        payload["latest_verification"] = last_failed_trial
+                    else:
+                        payload["latest_verification"] = workflow.feedback_for_sol(last_feedback, earlier_verification)
                 else:
                     if efficiency:
+                        payload["batch_costs"] = {"successful": {"tasks": len(sources["current"]),
+                                                 "online_tokens": token_sum(sources["current"])}}
                         payload["work_this_turn"] = ("Group saving and consolidation opportunities separately. "
-                                                     "Select one group now. You may attach source reads.")
+                                                     f"Select one {workflow.required_kind or 'supported'} group now. "
+                                                     "You may attach source reads.")
                     else:
                         payload["work_this_turn"] = "Group all reviewed findings and select one category now. You may attach source reads."
+                        payload["repair_selection"] = workflow.repair_selection
+                        if workflow.incoming_feedback:
+                            payload["incoming_patch_feedback"] = {k: v for k, v in workflow.incoming_feedback.items()
+                                                                  if k != "by_version"}
                     if budget_key is not None:
-                        payload["work_this_turn"] += " You may stop if no supported improvement remains."
+                        payload["work_this_turn"] += (" Select the assigned kind before drafting or deferring it."
+                                                     if workflow.required_kind else " You may stop if no supported improvement remains.")
                 if budget_key is not None:
                     budget = info[budget_key]
-                    payload[budget_key] = {**budget, "turns_remaining": max(0, budget["turns_remaining"] - turn + 1)}
+                    payload[budget_key] = {**budget, "turns_remaining": max(0, budget["turns_remaining"] - turn + 1),
+                                           "category_turns_remaining": max(0, limits["turns"] - turn + 1)}
             budget_ended = False
             try:
                 message = budgeted_turn(provider, out, turn, limits, instructions, payload)
@@ -661,10 +870,14 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
             reply_data = []
             recorded_trial = None
             recheck = None
+            method = None
             if isinstance(message.get("note"), str):
                 notes.append(message["note"][:1500])
             try:
                 if action == "skip":
+                    if workflow and workflow.required_kind and focus is None:
+                        raise ValueError(f"The successful reviews contain a {workflow.required_kind} opportunity. "
+                                         "Group and select it before deciding whether it can be implemented.")
                     if workflow and focus is None and budget_key is None:
                         raise ValueError("Group and select the reviewed findings before deciding whether to skip")
                     reason = str(message.get("reason", "no change proposed"))
@@ -685,9 +898,22 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                 if action == "inspect":
                     continue
                 if action == "probe":
+                    if "probes" in message:
+                        if latest_edit is None:
+                            raise ValueError("Materialize a draft first for a paired comparison")
+                        probes = message["probes"]
+                        if (not isinstance(probes, list) or not 1 <= len(probes) <= min(2, remaining.get("probes", 2))
+                                or any(not isinstance(item, dict) for item in probes)):
+                            raise ValueError("Specify one or two prefix requests within the remaining probe allowance")
+                        probes_used += len(probes)
+                        preview = saved_preview(root, out / f"probe_{turn:02d}.json", runner, parent,
+                                                latest_edit["version"], message, origins)
+                        latest_edit.setdefault("probe_reads", []).append(preview["read"])
+                        reply_data.append(preview)
+                        continue
                     if not remaining.get("probes", 1):
                         raise ValueError("Training-prefix probe allowance exhausted")
-                    row = origins[message.get("origin", "current")][message["task"]]
+                    row = trace_row(message, origins)
                     source = latest_edit["version"] if latest_edit and message.get("code") == "draft" else parent
                     probes_used += 1
                     filename = f"probe_{turn:02d}.json" if "reads" in message else f"evidence_{turn:02d}.json"
@@ -711,6 +937,28 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                         focus["reuse"] = message["reuse"]
                     continue
                 corrections = set(message) & {"receipt_sources", "checks", "cost_endpoints"}
+                if action == "verify" and workflow and pending is None and not corrections and "evidence" in message:
+                    corrections.add("evidence")
+                if action == "verify" and workflow and pending is None and not corrections and attempts:
+                    verdicts = last_feedback.get("finding_verdicts", {})
+                    suggested = {k: v["recheck"]["evidence"][k] for k, v in verdicts.items() if v.get("recheck")}
+                    if suggested:
+                        message = {**message, "evidence": suggested}
+                        corrections.add("evidence")
+                    else:
+                        recheck = (latest_edit["version"], "completed_trial", attempts[-1]["verification_file"])
+                        prior = {"verification_file": attempts[-1]["verification_file"], "reason": last_feedback["reason"],
+                                 "next_actions": {k: verdicts[k].get("next_action") for k in
+                                                  last_feedback.get("unresolved_findings", ())},
+                                 "lost": last_feedback.get("lost", []), "undetermined": last_feedback.get("undetermined", []),
+                                 "next_action": "supply_new_cited_evidence_or_revise_or_defer"}
+                        if recheck in attempted_rechecks:
+                            reason = "same draft and verification request already tried"
+                            save(out / f"repeated_check_{turn:02d}.json", {"error": reason, "previous_result": prior})
+                            break
+                        attempted_rechecks[recheck] = prior
+                        reply_data.append(prior)
+                        continue
                 if action == "verify" and corrections:
                     if not workflow or focus is None or pending is not None or latest_complete is None or (
                             not draft_rows or "finding_verdicts" not in last_feedback):
@@ -719,19 +967,29 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                         raise ValueError("Use one verification correction type per request")
                     method = corrections.pop()
                     edits = message[method]
-                    recheck = (latest_edit["version"], method, json.dumps(edits, sort_keys=True))
+                    # Rewording unstructured feedback supplies no new executable check or observed line.
+                    identity = (json.dumps(edits, sort_keys=True) if isinstance(edits, dict) else
+                                "unstructured request for " + attempts[-1]["verification_file"])
+                    recheck = (latest_edit["version"], method, identity)
+                    if method == "evidence" and recheck not in attempted_rechecks:
+                        edits = workflow.recheck_evidence(edits, last_feedback["finding_verdicts"], draft_rows)
+                        recheck = (latest_edit["version"], method, json.dumps(edits, sort_keys=True))
                     if recheck in attempted_rechecks:
                         reason = "same draft and verification request already tried"
                         reply_data.append({"error": reason, "previous_result": attempted_rechecks[recheck],
+                                           "read": last_failed_trial["evidence_access"]["verification"],
                                            "next_action": "defer_category_or_revise_with_new_evidence"})
                         save(out / f"repeated_check_{turn:02d}.json", reply_data[-1])
-                        break
+                        if recheck in duplicate_notices:
+                            break
+                        duplicate_notices.add(recheck)
+                        continue
                     if method == "receipt_sources":
                         focus = workflow.rebind_check_sources(focus, edits, last_feedback["unresolved_findings"],
                                                               draft_rows)
                     elif method == "checks":
                         focus = workflow.refine_checks(focus, edits, last_feedback["unresolved_findings"])
-                    else:
+                    elif method == "cost_endpoints":
                         focus = workflow.refine_cost_endpoints(focus, edits, last_feedback["finding_verdicts"])
                     retained = {key: result for key, result in last_feedback["finding_verdicts"].items()
                                 if key not in edits}
@@ -753,6 +1011,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                         raise ValueError("Use base 'parent', or 'draft' once a draft has been materialized")
                     source = latest_edit["version"] if base == "draft" else parent
                     if "merge" in message and workflow and focus.get("kind") == "consolidation":
+                        workflow.check_distinct_merge(message["merge"])
                         focus = {**focus, "merge": message["merge"]}
                     drafts += 1
                     version = f"{batch}_{phase}_{drafts}"
@@ -760,22 +1019,52 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                                        message["components"], used)
                     if probes or action == "preview":
                         probes_used += len(probes)
-                        preview = saved_feedback(out / f"draft_{drafts}" / "preview.json",
-                                                 lambda: preview_edits(runner, parent, version, message, origins))
+                        preview = saved_preview(root, out / f"draft_{drafts}" / "preview.json",
+                                                runner, parent, version, message, origins)
                         reply_data.append(preview)
                     pending = {"number": drafts, "version": version, "proposal": message}
                     proposals[version] = {"base": source, "version": version, "proposal": message}
                     latest_edit = {"version": version, "base": source, "turn": turn,
                                    "prediction": str(message.get("prediction", ""))[:1200],
                                    "resources": list(dict.fromkeys(e["resource"] for e in message["edits"]))}
-                    if action == "preview":
+                    if probes:
+                        latest_edit["probe_reads"] = [preview["read"]]
+                    # Resume older direct drafts according to the preview actually saved for that turn.
+                    if action == "preview" or (probes and preview.get("review_before_trial")):
                         continue
                 elif action != "verify" or pending is None:
                     raise ValueError("Diagnose before drafting, or verify an existing preview")
             except (KeyError, TypeError, ValueError, SyntaxError) as exc:
                 error = {"error": str(exc)}
+                if action in ("draft", "preview"):
+                    error.update(stage="draft_preparation", verification_performed=False,
+                                 next_action="inspect the attempted base and correct the edit before retrying",
+                                 base=message.get("base", "parent"),
+                                 base_version=latest_edit["version"] if message.get("base") == "draft" and latest_edit else parent,
+                                 resources=[e.get("resource") for e in message.get("edits", ()) if isinstance(e, dict)]
+                                 if isinstance(message.get("edits"), list) else [])
+                    if workflow:
+                        from optimizer_batch_verify import failed_trial_feedback
+
+                        failed = out / f"preparation_{turn:02d}.json"
+                        ref = failed.relative_to(root / "rounds").as_posix()
+                        record = {**error, "submitted_action": message}
+                        save(failed, record)
+                        preparation_failures.append(ref)
+                        trial_files[ref] = failed
+                        error = failed_trial_feedback(record, ref, {})
                 if recheck is not None:
                     error["next_action"] = "correct_check_using_observed_parent_and_draft_or_defer"
+                    error["verification_file"] = attempts[-1]["verification_file"]
+                    if method == "evidence":
+                        options = {
+                            k: v.get("candidate_lines", []) for k, v in last_feedback["finding_verdicts"].items()
+                            if k in last_feedback.get("unresolved_findings", ())}
+                        error["observed_candidate_lines"] = options
+                        for key, lines in options.items():
+                            if lines:
+                                error["example"] = {"action": "verify", "evidence": {key: {"candidate_lines": [int(lines[0])]}}}
+                                break
                     if hasattr(exc, "observations"):
                         error["parent_checks"] = exc.observations
                     attempted_rechecks[recheck] = error
@@ -791,8 +1080,9 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
             pending = None
             try:
                 if recorded_trial is not None:
+                    trial_focus = {**focus, "candidate_lines": edits} if method == "evidence" else focus
                     ok, draft_rows, checked, last_feedback = workflow.verify(
-                        draft, focus, references, trial_dir, recorded=recorded_trial)
+                        draft, trial_focus, references, trial_dir, recorded=recorded_trial)
                     last_feedback["rechecked_" + method] = edits
                 elif workflow:
                     ok, draft_rows, checked, last_feedback = workflow.verify(draft, focus, references, trial_dir)
@@ -802,7 +1092,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
                                                                    min_saving_scenarios=limits.get("min_saving_scenarios"))
             except CandidateError as exc:
                 ok, draft_rows, checked = False, {}, {}
-                last_feedback = {"reason": "candidate could not run", "error": str(exc)[:2000]}
+                last_feedback = {"reason": "candidate could not run", "error": str(exc)}
             last_trial_turn = turn
             verification_path = trial_dir / "verification.json"
             verification_reference = verification_path.relative_to(out).as_posix()
@@ -822,10 +1112,34 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
             if budget_ended:
                 last_feedback["verified_after_sol_budget"] = True
             verification_files[draft_number] = verification_path
+            trial_ref = verification_path.relative_to(root / "rounds").as_posix()
+            trial_files[trial_ref] = verification_path
+            if workflow:
+                source_rows = {
+                    "current": {t: current[t] for t in sorted(set(focus["targets"]) | (draft_rows.keys() & current.keys()))},
+                    "draft": dict(draft_rows),
+                    "protected": {k: references[k] for k in last_feedback.get("protected_results", {}) if k in references},
+                }
+                if last_feedback["reason"] == "candidate could not run":
+                    runs = trial_dir / "targets" / "runs"
+                    for task in focus["targets"]:
+                        folders = (runs / task / "semantic" / task, runs / "semantic" / task)
+                        for folder in folders:
+                            if (folder / "trace.jsonl").is_file():
+                                source_rows["draft"][task] = dict(task_id=task, folder=str(folder),
+                                    seed=current[task]["seed"], version=draft)
+                                last_feedback.setdefault("available_candidate_traces", []).append(task)
+                                break
+                sources_at_trial = {side: {t: {k: row[k] for k in ("task_id", "folder", "seed", "version") if k in row}
+                                            for t, row in rows.items()} for side, rows in source_rows.items()}
+                save(trial_dir / "evidence_sources.json", sources_at_trial)
+                if not ok:
+                    from optimizer_batch_verify import failed_trial_feedback
+                    last_failed_trial = failed_trial_feedback(last_feedback, trial_ref, sources_at_trial, latest_complete)
             save(verification_path, last_feedback)
             earlier_verification = latest_complete
             if "finding_verdicts" in last_feedback:
-                latest_complete = (draft_number, last_feedback)
+                latest_complete = (draft_number, last_feedback, trial_ref)
             if ok:
                 chosen, confirmed, reason = draft, checked, "verified"
                 chain = [proposals[draft]]
@@ -849,6 +1163,7 @@ def run_phase(root, batch, phase, parent, current, initial, history, protected, 
     decision = {"version": chosen, "parent": parent, "outcome": "accepted" if chosen != parent else "unchanged",
                 "reason": reason, "focus": focus,
                 "components": used, "drafts": drafts, "draft_history": attempts, "confirmed": confirmed,
+                "failed_preparations": preparation_failures,
                 "sol_usage": {"calls": len(calls), "reads": reads_used, "probes": probes_used, "drafts": drafts,
                               "input": sum(c["input_tokens"] for c in measured),
                               "output": sum(c["output_tokens"] for c in measured),
@@ -945,6 +1260,18 @@ def evaluate(root, plan, runner, command):
         def dev_rows(version):
             return runner.run(version, plan["evaluation"]["validation_normal"], plan["execution_seed"],
                               root / "dev" / version)
+        if plan.get("paired_incoming") and len(plan["batches"]) > 1 and not (root / "incoming_comparisons.json").is_file():
+            comparisons = {}
+            for i, tasks in enumerate(plan["batches"][1:], 2):
+                batch = f"b{i:02d}"
+                folder = root / "rounds" / batch
+                incoming = read(folder / "initial" / "rows.json")
+                starting = runner.run("start", tasks, plan["execution_seed"], root / "incoming" / batch)
+                comparisons[batch] = {"start": score(starting), "incoming": score(incoming),
+                                      "paired": paired_outcomes(starting, incoming),
+                                      "incoming_version": next(iter(incoming.values()))["version"]}
+                save(root / "incoming" / f"{batch}_start.json", starting)
+            save(root / "incoming_comparisons.json", comparisons)
         start = dev_rows("start")
         for version in candidates:
             rows = start if version == "start" else dev_rows(version)
@@ -961,6 +1288,8 @@ def evaluate(root, plan, runner, command):
         best = read(root / "selected.json")["selected"]
         result = {"selected": best}
         for split in ("test_normal", "test_challenge"):
+            if split not in plan["evaluation"]:
+                continue
             rows = runner.run(best, plan["evaluation"][split], plan["execution_seed"], root / split / best)
             result[split] = score(rows)
         save(root / "final.json", result)
@@ -991,9 +1320,12 @@ def main():
     init.add_argument("--out", type=Path, required=True)
     init.add_argument("--start-version", type=Path, help=f"initial harness source (batch30 default: {DEFAULT_VERSION.name})")
     init.add_argument("--history", type=Path, help="official training successes inherited from the starting version")
+    init.add_argument("--train-batches", type=int, choices=range(1, 7), help="run the first N shuffled training batches")
+    init.add_argument("--dev-scenarios", type=int, choices=range(1, 18),
+                      help="compare batch endpoints on N sampled development scenarios, without running Test")
     init.add_argument("--legacy", action="store_true", help="reproduce the earlier two-stage 20-task protocol")
     init.add_argument("--pooled-repairs", action="store_true",
-                      help=f"share {2 * STAGE_TURNS} repair turns across multiple categories")
+                      help="reproduce the earlier shared 50-turn repair protocol")
     for name in ("train", "dev", "test", "run"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--out", type=Path, required=True)
@@ -1027,10 +1359,13 @@ def main():
             if history is None and source.resolve() == DEFAULT_VERSION and args.catalog is None and args.returns is None:
                 history = DEFAULT_HISTORY
             initialize_batches(root, catalog, returns, args.shuffle_seed, source=source,
-                               history=history, pooled_repairs=args.pooled_repairs)
+                               history=history, pooled_repairs=args.pooled_repairs, batch_count=args.train_batches,
+                               dev_scenarios=args.dev_scenarios)
         return
     with single_controller(root):
         plan = read(root / "plan.json")
+        if (split := root / "split.json").is_file():
+            os.environ[TRAINING_SPLIT_ENV] = str(split)
         archive = args.archive_root.resolve()
         sys.path.insert(0, str(archive / "deployment/src"))
         if args.services:

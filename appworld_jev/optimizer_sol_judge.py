@@ -21,9 +21,10 @@ Row counts describe the receipt's outer records. Use measured scalar_list_counts
 entries or distinct keys inside a list field. A distinct entry count alone cannot prove set equality.
 For a repair, independent errors elsewhere do not invalidate an observed correction. If the required
 operation was never reached, use the insufficient-evidence option unless the records already establish
-the cited defect. When a finding specifically requires recovery from a trigger, compare the observed
-trigger and the subsequent action, or use the replay of that trigger. If the new path prevented the
-trigger, report prevention and use insufficient evidence for recovery. For an old success, judge the
+the cited defect. Follow the selected acceptance criteria for the same reviewed behavior. When the
+finding requires recovery from a trigger, compare the observed trigger and the first response or use
+its replay for an observed control step. When the criteria allow prevention, evaluate the executed
+replacement and its receipts at the original checkpoint. For an old success, judge the
 first observed difference and the valid next action
 available there. A later outcome cannot be inferred from a changed menu.
 
@@ -32,15 +33,30 @@ For a corrected repair cite "witness_ref" for a candidate receipt, or "witness_l
 candidate operation or control event. A replay at the cited site may prove a corrected choice, handoff
 or binding registration.
 Use "witness_replay_step" with the one-based index in candidate_steps. A next checkpoint is a pending
-request or termination. Use actual receipts to establish tool results and writes.
+request or termination. When matching_executed_call is available, check that actual candidate call,
+its inputs and receipt. Cite its candidate line to establish the executed result.
 If evidence could settle the question and a read interface is provided, return
 {"action":"inspect","reads":[...]} using the supplied interface. Prefer the missing decisive detail.
 On the final turn return a decision. Use insufficient evidence if a decisive fact remains unavailable.
 Return one JSON object."""
 
 
+def public_value_page(key, value, request, char_offset, limit=10000):
+    """Keep small values typed and make every character of a large value addressable."""
+    if type(char_offset) is not int or char_offset < 0:
+        raise ValueError("Use a nonnegative char_offset")
+    text = json.dumps(value, ensure_ascii=False)
+    if not char_offset and len(text) <= limit:
+        return {key: value}
+    end = min(char_offset + limit, len(text))
+    page = {"field": key, "char_offset": char_offset, "characters": len(text), "text": text[char_offset:end]}
+    if end < len(text):
+        page["next_read"] = {**request, "char_offset": end}
+    return page
+
+
 def trace_reader(parent, candidate):
-    def lookup(side, ref=None, line=None, offset=0, fields=None):
+    def lookup(side, ref=None, line=None, offset=0, fields=None, char_offset=0):
         index = {"parent": parent, "candidate": candidate}.get(side)
         if (index is None or (ref is None) == (line is None) or type(offset) is not int or offset < 0 or
                 (ref is not None and not isinstance(ref, str)) or (line is not None and type(line) is not int) or
@@ -54,17 +70,21 @@ def trace_reader(parent, candidate):
         visible = public_event(event) if event and event["event"] != "model" else None
         if visible is None:
             return {"side": side, "line": line, "ref": ref, "status": "public record unavailable"}
+        address = {"side": side, "line": line}
         if visible["event"] != "native_observation":
-            return {"side": side, "line": line, "event": compact_value(visible, 3600)}
+            return {**address, **public_value_page("event", visible, address, char_offset)}
         values = visible["value"]
         if not isinstance(values, list):
-            return {"side": side, "line": line, "record": compact_value(visible, 3600)}
+            return {**address, **public_value_page("record", visible, address, char_offset)}
         page = values[offset:offset + 24]
         if fields:
             page = [{field: field_at(row, field) for field in fields} for row in page]
-        result = {"side": side, "line": line, "ref": visible["ref"], "source": visible["source"],
+        request = {**address, "offset": offset, **({"fields": fields} if fields else {})}
+        result = {**address, "ref": visible["ref"], "source": visible["source"],
                   "complete": visible["complete"], "total_rows": len(values), "offset": offset,
-                  "rows": [compact_value(row, 230) for row in page]}
+                  **public_value_page("rows", page, request, char_offset)}
+        if offset + len(page) < len(values):
+            result["next_rows"] = {**request, "offset": offset + len(page)}
         if fields and visible["complete"] and (counts := scalar_list_counts(values, fields)):
             result["scalar_list_counts"] = counts
         return result
@@ -72,8 +92,9 @@ def trace_reader(parent, candidate):
     return lookup
 
 
-TRACE_READS = ('Up to four reads. Each uses {"side":"parent" or "candidate", "ref":"r1" or "line":25}. '
-               'For list receipts add optional "fields":["id","score"] and zero-based "offset". '
+TRACE_READS = ('Request related reads together. Each uses {"side":"parent" or "candidate", "ref":"r1" or "line":25}. '
+               'For list receipts add optional "fields":["id","score"] and zero-based row "offset". '
+               'Large values have a next_read by char_offset; next_rows advances a list receipt. '
                'Only public observed records are available.')
 
 
@@ -81,7 +102,7 @@ class SolJudge:
     def __init__(self, provider):
         self.provider = provider
 
-    def judge(self, request, out, *, unknown, lookup=None, read_help=None):
+    def judge(self, request, out, *, unknown, lookup=None, read_help=None, validate=None):
         directory = out / "sol"
         provider = AccountSol(directory) if isinstance(self.provider, AccountSol) else self.provider
         data = {"batch": "verification", "phase": "judge", "question": request["question"],
@@ -101,9 +122,19 @@ class SolJudge:
                     decision["witness_ref"] = reply["witness_ref"]
                 if "witness_replay_step" in reply:
                     decision["witness_replay_step"] = reply["witness_replay_step"]
+                if validate:
+                    decision = validate(decision)
+                    if "invalid_witness" in decision and turn < turns:
+                        supplement.append({"invalid_witness": decision["invalid_witness"],
+                                           "feedback": "This citation does not identify an observed candidate result "
+                                           "or an eligible replayed control step. Reconsider the same question. Cite "
+                                           "the actual candidate line or ref if it proves the criterion, otherwise "
+                                           "return a negative or insufficient-evidence verdict."})
+                        decision = None
+                        continue
                 break
             if lookup and turn == 1 and reply.get("action") == "inspect" and isinstance(reply.get("reads"), list):
-                for item in reply["reads"][:4]:
+                for item in reply["reads"]:
                     try:
                         supplement.append({"request": item, "evidence": lookup(**item)})
                     except (ValueError, TypeError, KeyError) as error:
@@ -116,24 +147,60 @@ class SolJudge:
         result = {**decision, "model": MODEL, "effort": EFFORT, "calls": len(calls),
                   "input_tokens": sum(call["input_tokens"] or 0 for call in calls),
                   "output_tokens": sum(call["output_tokens"] or 0 for call in calls)}
+        if supplement:
+            result["supplement"] = supplement
         save(directory / "judgment.json", {"request": data, "supplement": supplement, **result})
         return result
 
 
 def finish_retention_judgment(record, judge, out):
+    from optimizer_retention import prefix_binding_pairs, short_arguments
     pending = record.get("pending_judgment")
     if not pending:
         return record
 
-    def lookup(section):
+    records = pending.get("shared_records", ())
+
+    def lookup(section, checkpoint=None, offset=0, source=None, tool=None, field=None, argument=None, char_offset=0):
+        if type(offset) is not int or offset < 0:
+            raise ValueError("Use a nonnegative offset")
+        if section == "source_bindings":
+            rows = [pair for key, _, pair in prefix_binding_pairs(records) if key == (tool, source, field, argument)]
+            address = {"section": section, "tool": tool, "source": source, "field": field,
+                       "argument": argument, "offset": offset}
+            return {"total": len(rows), "offset": offset,
+                    **public_value_page("pairs", rows[offset:offset + 32], address, char_offset)}
+        if section == "shared_records" and records:
+            if checkpoint is None:
+                items = [{"checkpoint": r["checkpoint"], "event": r["event"],
+                          **({"call_succeeded": r.get("call_succeeded", False),
+                              "bindings": compact_value(short_arguments(r), 320)} if r["event"] == "native_effect" else {}),
+                          **{k: r["data"][k] for k in ("tool", "source", "ref", "count", "complete") if k in r["data"]}}
+                         for r in records if source is None or source in (r["data"].get("tool"), r["data"].get("source"))]
+                return {"total": len(items), "offset": offset, "checkpoints": items[offset:offset + 24]}
+            record = next((r for r in records if type(checkpoint) is int and r["checkpoint"] == checkpoint), None)
+            if record is None:
+                raise ValueError("Choose a checkpoint from the observed shared prefix")
+            rendered = json.dumps(record, ensure_ascii=False)
+            return {"checkpoint": checkpoint, "offset": offset, "characters": len(rendered),
+                    "text": rendered[offset:offset + 4000]}
         if not isinstance(section, str) or section not in pending["evidence"]:
             raise ValueError(f"Choose one observed section from {list(pending['evidence'])}")
-        return {"section": section, "evidence": compact_value(pending["evidence"][section], 12000)}
+        return {"section": section, **public_value_page("evidence", pending["evidence"][section],
+                                                       {"section": section}, char_offset, limit=12000)}
 
     sections = ", ".join(pending["evidence"])
+    help_text = 'Read an observed section with {"section":"name"}. Available: ' + sections
+    if records:
+        help_text += ('; shared_records lists the actually shared checkpoints (optional source and row offset). '
+                      'Use {"section":"shared_records","checkpoint":12,"offset":0} to page its public JSON by character. '
+                      'For tabular source-to-write pairs use {"section":"source_bindings","source":"r2","tool":"APP__API",'
+                      '"field":"SOURCE_FIELD","argument":"ARGUMENT","offset":0}. Each page contains up to 32 row pairs.')
     decision = judge.judge(pending["request"], out, unknown=2, lookup=lookup,
-                           read_help='Read an observed section with {"section":"name"}. Available: ' + sections)
+                           read_help=help_text)
     result = {k: v for k, v in record.items() if k != "pending_judgment"}
+    if decision["index"] != 0:
+        result["examined_prefix"] = pending
     return {**result, "status": ("valid_alternative", "regression", "undetermined")[decision["index"]],
             "local_judgments": record["local_judgments"] + 1, "judge": decision}
 

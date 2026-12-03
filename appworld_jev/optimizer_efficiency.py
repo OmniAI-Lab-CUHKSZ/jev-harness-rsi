@@ -113,13 +113,14 @@ def direct_delegation(node, target):
     if not isinstance(result, ast.Call):
         return False
     callee = result.func
-    return isinstance(callee, ast.Name) and callee.id == target
+    return (isinstance(callee, ast.Name) and callee.id == target or
+            isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name) and callee.attr == target)
 
 
-def skill_merge(directories, targets, rows, spec):
+def skill_merge(directories, targets, rows, spec, *, min_scenarios=None):
     retired, shared = spec["retired"], spec["shared"]
     before, after = [read(directory / "catalog.json")["skills"].get("rules", {}) for directory in directories]
-    if not (retired in before and shared in before and shared in after and retired not in after):
+    if not (retired in before and (min_scenarios or shared in before) and shared in after and retired not in after):
         return {"status": "specialized_rule_remains", "next_action": "replace_specialized_rule_with_shared_rule",
                 "source": spec}
     observed = {}
@@ -129,6 +130,8 @@ def skill_merge(directories, targets, rows, spec):
                    if event["event"] == "jev_choice" and event.get("skill_rule") == rule]
             for side, row, rule in (("parent", previous, retired), ("candidate", rows[task], shared))
         }
+    if min_scenarios:
+        return shared_scenarios(rows, observed, min_scenarios, spec, lambda entry: bool(entry["candidate"]))
     missing = [task for task, recorded in observed.items() if not all(recorded.values())]
     return {"status": "dispatch_unproven" if missing else "verified", "source": spec,
             "observed": observed, "unproven_tasks": missing,
@@ -143,24 +146,38 @@ def program_outputs(row, names):
             if event["event"] == "program_run" and event["program"] in names and event.get("output") in outputs]
 
 
-def consolidation_evidence(root, archive, parent, version, targets, rows, spec):
+def shared_scenarios(rows, observed, minimum, spec, used):
+    tasks = [task for task, evidence in observed.items() if rows[task]["success"] and used(evidence)]
+    scenarios = sorted({task.rsplit("_", 1)[0] for task in tasks})
+    return {"status": "verified" if len(scenarios) >= minimum else "insufficient_shared_scenarios",
+            "source": spec, "observed": observed, "shared_tasks": tasks, "shared_scenarios": scenarios,
+            "required_scenarios": minimum,
+            **({"next_action": "demonstrate_the_shared_path_on_other_successful_scenarios"}
+               if len(scenarios) < minimum else {})}
+
+
+def consolidation_evidence(root, archive, parent, version, targets, rows, spec, *, min_scenarios=None):
     """Verify a declared function absorption against the edited code and actual recorded inputs."""
-    if not isinstance(spec, dict) or set(spec) != {"resource", "retired", "shared"}:
+    required = {"resource", "retired", "shared"}
+    if not isinstance(spec, dict) or not required <= set(spec) <= required | {"shared_resource"}:
         return {"status": "missing_declaration", "next_action": "name_retired_and_shared_function"}
     resource, retired, shared = (spec[key] for key in ("resource", "retired", "shared"))
-    if (not all(isinstance(v, str) for v in (resource, retired, shared))
-            or resource not in (*FILES, "catalog.skills") or retired == shared):
+    receiver = spec.get("shared_resource", resource)
+    if (not all(isinstance(v, str) for v in (resource, receiver, retired, shared))
+            or resource not in (*FILES, "catalog.skills") or receiver not in (*FILES, "catalog.skills")
+            or (resource == "catalog.skills") != (receiver == "catalog.skills")
+            or (retired, resource) == (shared, receiver)):
         return {"status": "invalid_declaration", "next_action": "name_distinct_functions_in_changed_resource"}
     directories = [root / "versions" / name for name in (parent, version)]
     if resource == "catalog.skills":
-        return skill_merge(directories, targets, rows, spec)
+        return skill_merge(directories, targets, rows, spec, min_scenarios=min_scenarios)
     try:
-        symbols = [[named_function(resource_text(directory, resource), name) for name in (retired, shared)]
-                   for directory in directories]
+        locations = ((resource, retired), (receiver, shared))
+        symbols = [[named_function(resource_text(directory, file), name) for file, name in locations] for directory in directories]
     except ValueError as error:
         return {"status": "invalid_declaration", "detail": str(error), "next_action": "locate_functions"}
     old, new = symbols
-    if not all(old) or not new[1]:
+    if not old[0] or (not min_scenarios and not old[1]) or not new[1]:
         return {"status": "unlocated_implementation", "next_action": "locate_original_and_shared_implementation"}
     if direct_delegation(old[0], shared) or (new[0] is not None and not direct_delegation(new[0], shared)):
         return {"status": "specialized_logic_remains", "next_action": "absorb_specialized_logic_into_shared_function",
@@ -168,12 +185,18 @@ def consolidation_evidence(root, archive, parent, version, targets, rows, spec):
     functions = read(archive / "offline/public_functions.json")
     observed = {task: {} for task in targets}
     for side, directory, nodes, cases in zip(("parent", "candidate"), directories, symbols, (targets, rows)):
-        lines = {min([node.lineno, *(d.lineno for d in node.decorator_list)]): label
-                 for node, label in zip(nodes, ("retired", "shared")) if node}
-        watch = {"resource": resource, "lines": lines}
+        files = {}
+        for node, file, label in zip(nodes, (resource, receiver), ("retired", "shared")):
+            if node:
+                line = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+                files.setdefault(file, {})[line] = label
+        watch = {"files": files}
         with version_stream(directory, archive, root / "public_returns.json", watch=watch) as stream:
             for task in targets:
                 observed[task][side] = impact_case(stream, cases[task], functions)
+    if min_scenarios:
+        return shared_scenarios(rows, observed, min_scenarios, spec, lambda entry:
+                                bool(entry["candidate"].get("observed_function_calls", {}).get("shared")))
     candidate_signal = "shared_from_retired" if new[0] else "shared"
     missing = [task for task, result in observed.items()
                if not result["parent"].get("observed_function_calls", {}).get("retired")

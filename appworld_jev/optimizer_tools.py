@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 
 SPLIT = Path(__file__).with_name("optimizer_split.json")
+TRAINING_SPLIT_ENV = "APPWORLD_JEV_TRAINING_SPLIT"
 ARCHIVE = Path(os.environ.get("APPWORLD_JEV_ARCHIVE", Path(__file__).resolve().parents[1]))
 
 
@@ -20,8 +21,11 @@ def read(path):
 
 
 def training_ids():
-    split = read(SPLIT)
-    scenarios = split["scenarios"]["train"] + split["batch30_expansion"]["scenarios"]
+    campaign_split = os.environ.get(TRAINING_SPLIT_ENV)
+    split = read(Path(campaign_split) if campaign_split else SPLIT)
+    scenarios = split["scenarios"]["train"]
+    if not campaign_split:
+        scenarios = scenarios + split["batch30_expansion"]["scenarios"]
     return {f"{s}_{i}" for s in scenarios for i in split["instances_per_scenario"]}
 
 
@@ -59,26 +63,30 @@ def training_trace(run, task):
 def public_event(event):
     tag = event["event"]
     if tag == "task":
-        return {k: event[k] for k in ("event", "task_id", "datetime", "instruction")}
+        return {k: event[k] for k in ("event", "task_id", "datetime", "instruction", "seed") if k in event}
     if tag == "summary":
-        return {k: event[k] for k in ("event", "success", "error", "open_calls", "api_calls") if k in event}
+        return {k: event[k] for k in ("event", "success", "error", "open_calls", "api_calls", "input_tokens",
+                                      "output_tokens", "model_calls", "open_output_tokens", "decision_output_tokens") if k in event}
     if tag == "api" and event.get("node") != "session":
         # Official traces already record public tool I/O. An expanded window must expose
         # the same call as the compact review timeline, including unshortened return values.
         response = event.get("response", {})
         return {"event": tag, "tool": event["app"] + "__" + event["api"],
-                "arguments": event["arguments"], "result": response.get("value", response.get("output"))}
+                "arguments": event["arguments"], "result": response.get("value", response.get("output")),
+                **{k: response[k] for k in ("api_calls", "api_total", "api_budget_hit", "done", "error") if k in response}}
     if tag == "model":
         request, response = event["request"], event["response"]
         view = {"event": tag, "operation": event["operation"],
                 "usage": {k: response[k] for k in ("input_tokens", "output_tokens", "readout_tokens") if k in response}}
         if event["operation"] == "generate":
             view["output"] = response.get("text")
+            if "messages" in request:
+                view["messages"] = request["messages"]
         else:
             view.update(question=request.get("question"), options=request.get("options"), index=response.get("index"),
                         skill=request.get("skill"), state=request.get("state"))
         return view
-    if tag in {"work_state", "semantic_menu", "jev_choice", "decision", "handoff", "program_run",
+    if tag in {"native_protocol", "work_state", "semantic_menu", "jev_choice", "decision", "handoff", "program_run",
                "program_bound", "native_generated_binding", "native_feedback", "native_discovery",
                "native_operation", "native_observation", "native_effect", "execution_error"}:
         return event
@@ -88,6 +96,18 @@ def public_event(event):
 def compact_value(value, limit=240):
     rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return value if len(rendered) <= limit else rendered[:limit - 1] + "…"
+
+
+def evidence_page(request, content, *, more_lines=None, size=10000, **metadata):
+    """Return an exact slice and the next executable request for each remaining dimension."""
+    offset = max(0, int(request.get("offset", 0)))
+    end = min(offset + size, len(content))
+    page = {"request": request, "chars": len(content), "excerpt": content[offset:end], **metadata}
+    if end < len(content):
+        page["next_read"] = {**request, "offset": end}
+    if more_lines is not None:
+        page["next_window"] = {**request, "start": more_lines, "offset": 0}
+    return page
 
 
 def action_event(event):
@@ -127,19 +147,32 @@ def official_check_summary(row):
     return {"outcome": outcome, "answer_failures": answer, "other_failures": other}
 
 
-def execution_highlights(row):
+def successful_public_response(response):
+    value = response.get("value", response.get("output"))
+    return (("value" in response or "output" in response) and response.get("api_calls") != 0
+            and not response.get("error") and not response.get("api_budget_hit")
+            and value != "Task API budget exhausted" and not (isinstance(value, str) and value.startswith("Execution failed.")))
+
+
+def execution_highlights(row, *, events=None):
     """Summarize public execution events without copying model prompts or evaluator details."""
-    folder = Path(row["folder"])
-    if not (folder / "trace.jsonl").is_file():
-        return None, {}
+    if events is None:
+        folder = Path(row["folder"])
+        if not (folder / "trace.jsonl").is_file():
+            return None, {}
+        events = training_trace(folder.parent, row["task_id"])
 
     operations, findings = [], {}
     operation = None
     confirmed_writes = 0
     writes = []
-    for line, event in training_trace(folder.parent, row["task_id"]):
+    write_counts = {}
+    successful_call = None
+    feedback_lines = {}
+    for line, event in events:
         tag = event["event"]
         if tag == "native_operation":
+            successful_call = None
             args = event.get("arguments") or []
             operation = {"line": line, "tool": event["tool"], "count": event.get("count", len(args)),
                          "arguments_sample": compact_value(args[:2]),
@@ -154,13 +187,22 @@ def execution_highlights(row):
         elif tag == "native_effect" and operation and event["tool"] == operation["tool"]:
             if event["tool"] != "supervisor__complete_task":
                 confirmed_writes += 1
+                if event["tool"] == successful_call:
+                    counts = write_counts.setdefault(event["tool"], {"effects": 0, "first_line": line})
+                    counts["effects"] += 1
+                    counts["last_line"] = line
+                    successful_call = None
                 operation["confirmed_writes"] = confirmed_writes
                 if confirmed_writes == 1:
                     writes.append(operation)
-        elif tag == "api" and event.get("node") != "session" and "first_api_error" not in findings:
-            value = event["response"].get("value")
-            if isinstance(value, str) and value.startswith("Execution failed."):
-                tool = f"{event['app']}__{event['api']}"
+        elif tag == "api" and event.get("node") != "session":
+            response = event["response"]
+            value = response.get("value", response.get("output"))
+            tool = f"{event['app']}__{event['api']}"
+            successful_call = tool if successful_public_response(response) else None
+            if successful_call == "supervisor__complete_task":
+                findings["actual_submission"] = {"line": line, "arguments": compact_value(event.get("arguments", {}))}
+            if "first_api_error" not in findings and isinstance(value, str) and value.startswith("Execution failed."):
                 error = {"line": line, "tool": tool, "arguments": compact_value(event.get("arguments", {})),
                          "message": compact_value(value)}
                 if operation and operation["tool"] == tool:
@@ -171,17 +213,26 @@ def execution_highlights(row):
             feedback = {"line": line, "reason": compact_value(event["reason"])}
             findings.setdefault("first_feedback", feedback)
             findings["last_feedback"] = feedback
+            if isinstance(event["reason"], str):
+                feedback_lines.setdefault(event["reason"], []).append(line)
         elif tag == "jev_choice":
-            findings["last_choice"] = {"line": line, "stage": event["stage"],
+            findings["last_choice"] = {"line": line, "stage": event.get("stage"),
                                        "label": compact_value(event.get("label", event.get("selected", "")))}
         elif tag == "execution_error":
             findings["execution_error"] = {"line": line, "message": compact_value(event["error"])}
     if operation:
         findings["last_operation"] = operation
+    if feedback_lines:
+        message, lines = max(feedback_lines.items(), key=lambda item: len(item[1]))
+        if len(lines) > 1:
+            findings["repeated_feedback"] = {"count": len(lines), "first": lines[0], "last": lines[-1],
+                                             "reason": compact_value(message)}
     if writes:
         findings["writes"] = writes[-2:]
         findings["write_operations"] = len(writes)
-    elif operations and operations[-1][1]["tool"] == "supervisor__complete_task" and len(operations) > 1:
+    if write_counts:
+        findings["confirmed_writes_by_tool"] = write_counts
+    if not writes and operations and operations[-1][1]["tool"] == "supervisor__complete_task" and len(operations) > 1:
         findings["last_data_operation"] = operations[-2][1]
     return operations, findings
 
@@ -208,20 +259,19 @@ def target_execution_feedback(parents, drafts):
     return results
 
 
-def probe(events, before, binding, catalog, *, get_tool=None):
-    """Recompute a program or tool binding from a historical public prefix."""
-    from choices import apply_program
+def probe_inputs(events, before, *, wording=None, synthetic_receipts=None):
     from jev_harness.schema_tools import Observation
-    from semantic_choices import binding_options, typed_programs, with_result
 
     observations = []
-    requirement = clock = None
+    task = {}
+    requirement = None
     for line, event in events:
         if line == before:
             break
         tag = event["event"]
         if tag == "task":
-            requirement, clock = event["instruction"], event["datetime"]
+            task = event
+            requirement = event["instruction"]
         elif tag == "work_state":
             active = next((g for g in event["requirements"] if g["status"] == "current"), None)
             if active:
@@ -233,14 +283,48 @@ def probe(events, before, binding, catalog, *, get_tool=None):
                                             event["scope"], event["complete"]))
     else:
         raise ValueError("The requested decision line is beyond this training trace")
-    if clock is None:
+    if "datetime" not in task:
         raise ValueError("The prefix must contain the task instruction and clock")
+    context = {}
+    if wording is not None:
+        if not isinstance(wording, str) or not wording.strip():
+            raise ValueError("Supply a nonempty wording for this hypothetical prefix probe")
+        context = {"recorded_requirement": requirement, "hypothetical_wording": True}
+        requirement = wording
+    if synthetic_receipts is not None:
+        if not isinstance(synthetic_receipts, list):
+            raise ValueError("synthetic_receipts must be a list of public observations")
+        observations = []
+        refs = set()
+        for receipt in synthetic_receipts:
+            if not isinstance(receipt, dict) or not {"ref", "source", "value", "complete"} <= receipt.keys():
+                raise ValueError("Each synthetic receipt needs ref, source, value and complete")
+            ref, source = receipt["ref"], receipt["source"]
+            scope = receipt.get("scope", "result")
+            if not all(isinstance(key, str) and key.strip() for key in (ref, source, scope)):
+                raise ValueError("Synthetic receipt ref, source and scope must be nonempty strings")
+            if ref in refs or type(receipt["complete"]) is not bool:
+                raise ValueError("Use distinct receipt refs and a boolean complete flag for each")
+            observations.append(Observation(ref, source, receipt["value"], scope, receipt["complete"]))
+            refs.add(ref)
+        context["hypothetical_receipts"] = True
+    context["requirement_used"] = requirement
+    return task, observations, context
+
+
+def probe(events, before, binding, catalog, *, get_tool=None, wording=None, synthetic_receipts=None):
+    """Exercise the actual binding code with a training prefix or explicitly hypothetical inputs."""
+    from choices import apply_program
+    from semantic_choices import binding_options, typed_programs, with_result
+
+    task, observations, context = probe_inputs(events, before, wording=wording, synthetic_receipts=synthetic_receipts)
+    requirement, clock = context["requirement_used"], task["datetime"]
     if isinstance(binding, dict) and "tool" in binding:
         name = binding["tool"]
         if get_tool is None:
             raise ValueError("An API binding probe requires the public tool definition")
         plans = binding_options(get_tool(name), requirement, clock, observations, catalog["programs"])
-        return {"requirement_used": requirement, "tool": name, "candidate_count": len(plans), "candidates": [
+        return {**context, "tool": name, "candidate_count": len(plans), "candidates": [
             {"score": option.score, "label": compact_value(option.label), "calls": len(option.data[0]),
              "arguments": compact_value(option.data[0], 900), "source_refs": list(option.data[1])}
             for option in plans[:4]
@@ -259,15 +343,18 @@ def probe(events, before, binding, catalog, *, get_tool=None):
                 if data and all(isinstance(group, list) for group in data):
                     receipt.update(shape="list_of_lists", total_group_items=sum(map(len, data)))
             receipts.append(receipt)
-        result = {"requirement_used": requirement, "observations": receipts,
+        result = {**context, "observations": receipts,
                   "candidate_bindings": [compact_value(c.data) for c in options[:8]]}
         if binding is not None:
             result["binding_error"] = "Use a candidate binding with a 'name', or omit binding to inspect the available data."
         return result
-    candidate = next((c for c in options if c.data == binding), None)
+    position = next((i for i, choice in enumerate(options) if choice.data == binding), None)
+    candidate = options[position] if position is not None else None
     rendered = with_result(candidate, table, requirement, clock) if candidate else None
-    findings = {"requirement_used": requirement, "binding": binding, "enabled": name in catalog["programs"],
-                "enumerated": candidate is not None, "preview": rendered.label if rendered else None}
+    findings = {**context, "binding": binding, "enabled": name in catalog["programs"],
+                "enumerated": candidate is not None, "candidate_count": len(options),
+                "binding_rank": position + 1 if position is not None else None,
+                "preview": rendered.label if rendered else None}
     try:
         findings["computed"] = apply_program(binding, table, requirement, clock)
     except (KeyError, TypeError, ValueError) as exc:
@@ -369,6 +456,12 @@ def main():
     evidence.add_argument("--end", type=int)
     replay.add_argument("--before", type=int, required=True)
     replay.add_argument("--binding", type=json.loads, help="Program arguments or {'tool': 'APP__API'}")
+    replay.add_argument("--wording", help="Hypothetical instruction applied only to this recorded prefix")
+    replay.add_argument("--synthetic-receipts", action="store_true",
+                        help="Replace every observation for this local probe with a JSON list on stdin")
+    replay.add_argument("--live-choice", nargs=2, metavar=("NODE", "PORT"),
+                        help="Ask live Jev for the next action from these public receipts")
+    replay.add_argument("--returns", type=Path, help="Campaign public return-field catalogue for the live choice")
     replay.add_argument("--catalog", type=Path, required=True)
     replay.add_argument("--archive-root", type=Path, default=ARCHIVE)
     replay.add_argument("--version-dir", type=Path, help="candidate components for this prefix probe")
@@ -398,11 +491,36 @@ def main():
         sample = read(args.sample)["tasks"] if args.sample else allowed
         output = compare(args.parent, args.candidate, args.history, sample, allowed)
     elif args.action == "probe":
+        from functools import cache
+        from itertools import islice
+
         sys.path.insert(0, str(args.archive_root / "deployment/src"))
         if args.version_dir:
             sys.path.insert(0, str(args.version_dir.resolve()))
-        output = probe(training_trace(args.run, args.task), args.before, args.binding, read(args.catalog),
-                       get_tool=lambda name: task_tool(args.archive_root, args.task, name))
+        catalog = read(args.catalog)
+        get_tool = cache(lambda name: task_tool(args.archive_root, args.task, name))
+        events = training_trace(args.run, args.task)
+        comparison = args.wording is not None or args.synthetic_receipts
+        if comparison or args.live_choice:
+            events = list(islice(events, max(0, args.before)))
+        receipts = json.load(sys.stdin) if args.synthetic_receipts else None
+        if args.synthetic_receipts and not isinstance(receipts, list):
+            parser.error("--synthetic-receipts expects a JSON list on stdin")
+        if args.live_choice:
+            if args.returns is None:
+                parser.error("--live-choice needs --returns")
+            from optimizer_decision_probe import live_decision
+
+            task, observations, context = probe_inputs(events, args.before, wording=args.wording,
+                                                       synthetic_receipts=receipts)
+            output = {**context, "live_choice": live_decision(
+                args.archive_root, args.live_choice, task, context["requirement_used"], observations,
+                {**catalog, "public_returns": read(args.returns)})}
+        else:
+            output = probe(events, args.before, args.binding, catalog, wording=args.wording, get_tool=get_tool,
+                           synthetic_receipts=receipts)
+            if comparison:
+                output["recorded_binding"] = probe(events, args.before, args.binding, catalog, get_tool=get_tool)
     else:
         if args.start < 1 or (args.end is not None and args.end < args.start):
             parser.error("use an inclusive trace range starting at line 1 or later")

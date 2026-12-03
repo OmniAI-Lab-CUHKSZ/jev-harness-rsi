@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 
-from optimizer_tools import compact_value, read
+from optimizer_tools import compact_value, read, successful_public_response
 
 
 MODEL = {"decide", "generate"}
@@ -97,20 +97,24 @@ def version_worker(pipe, directory, archive, returns, watch=None):
     runtime.Trace = StepTrace
     from semantic_harness import SemanticReceiptHarness
 
-    watched_file = str(directory / watch["resource"]).casefold() if watch else None
-    watched_lines = watch["lines"] if watch else {}
+    watched_lines = {}
+    if watch:
+        files = watch["files"] if "files" in watch else {watch["resource"]: watch["lines"]}
+        for file, lines in files.items():
+            path = str(directory / file).casefold()
+            for line, label in lines.items():
+                watched_lines.setdefault(line, {})[path] = label
     calls = {}
 
+    def watched_label(code):
+        files = watched_lines.get(code.co_firstlineno)
+        return files.get(code.co_filename.casefold()) if files else None
+
     def observe_calls(frame, event, _):
-        if event == "call" and frame.f_code.co_firstlineno in watched_lines:
-            if frame.f_code.co_filename.casefold() == watched_file:
-                label = watched_lines[frame.f_code.co_firstlineno]
-                calls[label] = calls.get(label, 0) + 1
-                caller = frame.f_back
-                if (label == "shared" and caller is not None
-                        and caller.f_code.co_filename.casefold() == watched_file
-                        and watched_lines.get(caller.f_code.co_firstlineno) == "retired"):
-                    calls["shared_from_retired"] = calls.get("shared_from_retired", 0) + 1
+        if event == "call" and (label := watched_label(frame.f_code)):
+            calls[label] = calls.get(label, 0) + 1
+            if label == "shared" and frame.f_back is not None and watched_label(frame.f_back.f_code) == "retired":
+                calls["shared_from_retired"] = calls.get("shared_from_retired", 0) + 1
 
     while job := pipe.recv():
         task, seed, settings, recorded = job
@@ -277,6 +281,87 @@ def replay_recovery(prefix, responses, advance_parent, advance_draft, old_notice
     return {**evidence, "stopped": {"reason": "no matching complete receipt on the recorded suffix"}}
 
 
+def short_arguments(entry):
+    return {key: value for key, value in entry.get("call_arguments", {}).items()
+            if isinstance(value, (bool, int, float)) or isinstance(value, str) and len(value) <= 180}
+
+
+def prefix_binding_pairs(records):
+    """Align recorded source fields and actual successful arguments at the recorded batch index."""
+    observed = {}
+    for entry in records:
+        data = entry["data"]
+        if entry["event"] == "native_observation":
+            observed[data["ref"]] = entry
+        if entry["event"] != "native_effect" or not entry.get("call_succeeded"):
+            continue
+        for ref, binding in (data.get("sources") or {}).items():
+            origin = observed.get(ref)
+            fields = binding.get("fields") if isinstance(binding, dict) else None
+            if not origin or not isinstance(fields, dict):
+                continue
+            receipt = origin["data"]
+            rows, i = receipt.get("value"), data.get("batch_index")
+            if (not isinstance(rows, list) or len(rows) != data.get("count") or type(i) is not int
+                    or not 0 <= i < len(rows) or not isinstance(rows[i], dict)):
+                continue
+            for arg, field in fields.items():
+                if isinstance(field, str) and field in rows[i] and arg in entry["call_arguments"]:
+                    yield (data["tool"], ref, field, arg), receipt, {
+                        "row": i + 1, "source_checkpoint": origin["checkpoint"], "write_checkpoint": entry["checkpoint"],
+                        "source_value": rows[i][field], "argument_value": entry["call_arguments"][arg]}
+
+
+def shared_prefix_summary(records):
+    writes, unconfirmed, receipts, work = {}, {}, [], None
+    for entry in records:
+        event, data, checkpoint = entry["event"], entry["data"], entry["checkpoint"]
+        if event == "work_state":
+            work = entry
+        elif event == "native_effect":
+            if not entry.get("call_succeeded"):
+                unconfirmed[data["tool"]] = unconfirmed.get(data["tool"], 0) + 1
+                continue
+            group = writes.setdefault(data["tool"], {"count": 0, "first_checkpoint": checkpoint})
+            group.update(count=group["count"] + 1, last_checkpoint=checkpoint,
+                         last_object=compact_value(data.get("effect"), 210))
+            if group["count"] <= 2:
+                group.setdefault("example_bindings", []).append({"checkpoint": checkpoint,
+                                               "arguments": compact_value(short_arguments(entry), 320)})
+        else:
+            receipts.append({"checkpoint": checkpoint, **{k: data[k] for k in ("ref", "source", "count", "complete")
+                                                          if k in data}})
+    indices, room = {}, 9000
+    for key, source, pair in prefix_binding_pairs(records):
+        tool, ref, field, arg = key
+        bindings = writes[tool].setdefault("source_bindings", {}).setdefault(ref, {})
+        comparison = bindings.setdefault(f"{field} -> {arg}", {
+            "source_checkpoint": pair["source_checkpoint"], "source_rows": len(source["value"]),
+            "complete": source.get("complete"), "compared": 0, "exact_at_same_index": 0})
+        indices.setdefault(key, set()).add(pair["row"])
+        comparison["distinct_source_rows"] = len(indices[key])
+        comparison["compared"] += 1
+        if equal(pair["source_value"], pair["argument_value"]):
+            comparison["exact_at_same_index"] += 1
+        else:
+            values = [pair["row"], compact_value(pair["source_value"], 180), compact_value(pair["argument_value"], 240)]
+            size = len(json.dumps(values, ensure_ascii=False))
+            shown = comparison.setdefault("different_values_row_source_argument", [])
+            if len(shown) < 32 and room >= size:
+                shown.append(values)
+                room -= size
+    result = {"confirmed_effects_by_tool": writes, "receipt_count": len(receipts), "latest_receipts": receipts[-8:]}
+    if unconfirmed:
+        result["effects_without_confirmed_call"] = unconfirmed
+    if work:
+        goals = work["data"].get("requirements", [])
+        pending = [goal for goal in goals if goal.get("status") != "done"]
+        result.update(work_state_checkpoint=work["checkpoint"], outstanding_count=len(pending),
+                      outstanding=[{k: compact_value(goal[k], 270) for k in ("goal", "status", "text", "evidence")
+                                    if k in goal} for goal in pending[:6]])
+    return result
+
+
 def compare_case(streams, events, conditions, functions, model, open_world, *, prior_judgments=None,
                  defer_judgment=False):
     from jev_harness.schema_tools import public_value
@@ -309,6 +394,8 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
         mi = ti = 0
         state = {}
         shared = 0
+        shared_records = []
+        last_call = None
         prefix = iter(recorded_prefix)
         matches_recording = bool(recorded_prefix) and world is None
         job = (inputs, seed, settings, world is None)
@@ -368,16 +455,34 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                 else:
                     value = None
                 if matches_recording and kind != "prepare":
-                    _, expected, recorded = next(prefix, (None, None, None))
+                    index, expected, recorded = next(prefix, (None, None, None))
                     matches_recording = kind == expected and equal(observed, recorded)
                 shared += 1
+                if kind == "call":
+                    last_call = (args, value)
+                elif kind == "native_operation":
+                    last_call = None
+                elif kind in {"work_state", "native_observation", "native_effect"}:
+                    entry = {"checkpoint": shared, "event": kind, "data": public_value(args)}
+                    if matches_recording:
+                        entry["recorded_line"] = index + 1
+                    if kind == "work_state":
+                        state = entry["data"]
+                    if kind == "native_effect" and last_call:
+                        call, reply = last_call
+                        if call["app"] + "__" + call["api"] == args["tool"]:
+                            entry["call_arguments"] = public_value(call["arguments"])
+                            entry["call_arguments"].pop("raise_on_failure", None)
+                            entry["call_succeeded"] = successful_public_response(reply)
+                            entry["call_response"] = public_value(reply)
+                        last_call = None
+                    shared_records.append(entry)
                 left, right = next_left(value), next_right(value)
 
             location = {"parent": left[0], "draft": right[0], "after_shared_checkpoints": shared}
             if left[0] in MODEL and mi < len(models) and equal(left[1], models[mi][2]):
                 location["reference_line"] = models[mi][0] + 1
             divergent_requests = public_value([list(left[:2]), list(right[:2])])
-            state = left[1].get("state", state)
             left = local(left, next_left, True)
             right = local(right, next_right, False)
             if "need_world" in (left[0], right[0]):
@@ -395,6 +500,8 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
             else:
                 evidence = public_value({"instruction": task["instruction"], "prior_state": state,
                                          "parent": [left[0], old], "draft": [right[0], new]})
+                if shared_records:
+                    evidence["shared_prefix"] = shared_prefix_summary(shared_records)
                 if (defer_judgment and matches_recording and counts["shared_model_calls"] == 0
                         and location["parent"] == location["draft"] == "native_feedback"
                         and isinstance(old.get("reason"), str) and isinstance(new.get("reason"), str)):
@@ -407,7 +514,7 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                 # Keep both effects visible even for long lists. Truncated evidence can be judged insufficient.
                 view = {}
                 for k, value in evidence.items():
-                    if k == "recorded_recovery":
+                    if k in {"recorded_recovery", "shared_prefix"}:
                         view[k] = value
                         continue
                     rendered = json.dumps(value, ensure_ascii=False)
@@ -418,6 +525,10 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                                 "Insufficient local evidence to decide"],
                     "skill": "Use the public evidence, object identity, direction, arguments, units and effects. "
                              "Ignore cost and route differences. A step in a successful trace can itself be unnecessary. "
+                             "Use the shared prefix to check what was already written or read before the divergence. "
+                             "Source binding counts measure literal equality at the same row index. A renamed, "
+                             "transformed or reordered value requires checking the requested transformation. "
+                             "A requirement marked current may already have an executed effect. Check its receipts. "
                              "If the evidence is insufficient, choose the third option.", "thinking": "off"}
                 if "recorded_recovery" in evidence:
                     request["skill"] += (
@@ -440,8 +551,8 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                     result["judgment_basis"] = basis
                 request = {**request, "state": json.dumps(view, ensure_ascii=False)}
                 if defer_judgment:
-                    return {**result, "status": "undetermined", "pending_judgment": {"request": request,
-                                                                                    "evidence": evidence}}
+                    pending = {"request": request, "evidence": evidence, "shared_records": shared_records}
+                    return {**result, "status": "undetermined", "pending_judgment": pending}
                 answer = infer("decide", request, "local_judgments")
                 index = answer.get("index")
                 if type(index) is not int or not 0 <= index < 3:

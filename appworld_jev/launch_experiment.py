@@ -135,7 +135,7 @@ def retire_engine(services, key, engines):
     close_engine(worker)
 
 
-def run(root, archive, sol_provider):
+def run(root, archive, sol_provider, *, gpu_limit=GPU_LIMIT):
     sys.path.insert(0, str(archive / 'deployment/src'))
     plan = read(root / 'plan.json')
     if (root / 'final.json').is_file():
@@ -151,7 +151,7 @@ def run(root, archive, sol_provider):
     exit_code = None
     stderr_offset = 0
     resumed = 0
-    with ThreadPoolExecutor(max_workers=GPU_LIMIT) as boots, ThreadPoolExecutor(max_workers=len(nodes)) as probes:
+    with ThreadPoolExecutor(max_workers=gpu_limit) as boots, ThreadPoolExecutor(max_workers=len(nodes)) as probes:
         try:
             while True:
                 now = time.monotonic()
@@ -197,7 +197,7 @@ def run(root, archive, sol_provider):
                         retire_engine(services, key, engines)
                         changed = True
 
-                slots = GPU_LIMIT - len(engines) - len(starting)
+                slots = gpu_limit - len(engines) - len(starting)
                 if slots and now >= next_resource_check:
                     available = [device for devices in probes.map(idle_devices, nodes, nodes.values())
                                  for device in devices if device[:2] not in engines and device[:2] not in starting
@@ -218,7 +218,7 @@ def run(root, archive, sol_provider):
                 if changed or hourly:
                     status = {'time': stamp(), 'state': state, 'launch_pid': os.getpid(),
                               'controller_pid': controller.pid if controller else None,
-                              'gpu_limit': GPU_LIMIT, 'lanes_per_gpu': LANES_PER_GPU, 'decode_mode': 'cuda_graph',
+                              'gpu_limit': gpu_limit, 'lanes_per_gpu': LANES_PER_GPU, 'decode_mode': 'cuda_graph',
                               'services': [record for _, record in engines.values()],
                               'warming_up': [f'{node}:{gpu}' for node, gpu in starting],
                               'progress': progress(root, plan)}
@@ -251,5 +251,6 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True, help='Initialized campaign directory')
     parser.add_argument('--archive-root', type=Path, default=ARCHIVE)
     parser.add_argument('--sol-provider', choices=('auto', 'api', 'account'), default='auto')
+    parser.add_argument('--gpu-limit', type=int, choices=range(1, GPU_LIMIT + 1), default=GPU_LIMIT)
     args = parser.parse_args()
-    sys.exit(run(args.out.resolve(), args.archive_root.resolve(), args.sol_provider))
+    sys.exit(run(args.out.resolve(), args.archive_root.resolve(), args.sol_provider, gpu_limit=args.gpu_limit))

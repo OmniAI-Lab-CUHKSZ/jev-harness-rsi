@@ -136,6 +136,91 @@ class LocalRetentionTests(unittest.TestCase):
                 self.assertEqual(evidence["stopped"]["line"], line)
                 self.assertNotIn("matched_receipt", evidence)
 
+    def test_retention_judge_sees_only_shared_executed_writes_and_outstanding_work(self):
+        call = ("call", {"app": "files", "api": "write", "arguments": {"path": "a", "content": "whole text"}}, None)
+        write = ("native_effect", {"tool": "files__write", "effect": {"path": "a"}}, None)
+        receipt = ("native_observation", {"ref": "r2", "source": "files__write", "count": 1,
+                                          "complete": True, "value": [{"path": "a"}]}, None)
+        state = ("work_state", {"requirements": [{"goal": 0, "text": "export", "status": "current",
+                                                  "evidence": ["files__write"]}]}, None)
+        trail = [START, {"event": "api", **call[1], "response": {"value": "saved"}},
+                 *[{"event": k, **data} for k, data, _ in (write, receipt, state)],
+                 {"event": "native_observation", **{**receipt[1], "ref": "later_unexecuted"}}]
+        for live in (False, True):
+            with self.subTest(live=live), patch("optimizer_retention.cursor", scripted):
+                common = [call, write, receipt, state]
+                recorded = [START] if live else trail
+                @contextmanager
+                def world():
+                    yield Mock(request=Mock(return_value={"value": "saved"}))
+                outcome = compare_case(([*common, action(1)], [*common, action(2)]), recorded, SETTINGS, [],
+                                       fail_on_suffix, world if live else fail_on_suffix, defer_judgment=True)
+                self.assertEqual(outcome["live_world"], live)
+                pending = outcome["pending_judgment"]
+                view = json.loads(pending["request"]["state"])["shared_prefix"]
+                self.assertEqual(view["confirmed_effects_by_tool"]["files__write"]["count"], 1)
+                self.assertEqual(view["latest_receipts"], [{"checkpoint": 3, "ref": "r2", "source": "files__write",
+                                                          "count": 1, "complete": True}])
+                self.assertEqual(view["outstanding"][0]["text"], "export")
+                self.assertNotIn("later_unexecuted", json.dumps(pending))
+                judge = Mock()
+                judge.judge.return_value = {"index": 0}
+                finish_retention_judgment(outcome, judge, Path("unused"))
+                lookup = judge.judge.call_args.kwargs["lookup"]
+                page = lookup("shared_records", source="files__write")
+                self.assertEqual(page["total"], 2)
+                write_detail = json.loads(lookup("shared_records", checkpoint=2)["text"])
+                self.assertEqual(write_detail["call_arguments"]["content"], "whole text")
+                self.assertTrue(write_detail["call_succeeded"])
+                self.assertEqual(write_detail["call_response"]["value"], "saved")
+                self.assertEqual("recorded_line" in write_detail, not live)
+                with self.assertRaises(ValueError):
+                    lookup("shared_records", checkpoint=99)
+
+    def test_failed_or_unexecuted_writes_are_not_confirmed_in_shared_prefix(self):
+        call = ("call", {"app": "files", "api": "write", "arguments": {"path": "a"}}, None)
+        effect = ("native_effect", {"tool": "files__write", "effect": {"path": "a"}}, None)
+        for reply in ({"value": "Execution failed. 422"}, {"value": "Task API budget exhausted", "api_calls": 0},
+                      {"error": "unavailable"}, None):
+            common = [call, effect] if reply is not None else [effect]
+            trace = [START, *([{"event": "api", **call[1], "response": reply}] if reply is not None else []),
+                     {"event": effect[0], **effect[1]}]
+            with self.subTest(reply=reply), patch("optimizer_retention.cursor", scripted):
+                outcome = compare_case(([*common, action(1)], [*common, action(2)]), trace, SETTINGS, [],
+                                       fail_on_suffix, fail_on_suffix, defer_judgment=True)
+                prefix = outcome["pending_judgment"]["evidence"]["shared_prefix"]
+                self.assertEqual(prefix["confirmed_effects_by_tool"], {})
+                self.assertEqual(prefix["effects_without_confirmed_call"], {"files__write": 1})
+
+    def test_source_bindings_preserve_transformed_pairs_and_count_distinct_rows(self):
+        from optimizer_retention import shared_prefix_summary
+
+        size = 35
+        source = {"ref": "r1", "source": "directory__list", "complete": True, "count": size,
+                  "value": [{"name": f"Contact {n}", "id": n} for n in range(size)]}
+        records = [{"checkpoint": 1, "event": "native_observation", "data": source}]
+        # The final write repeats a source row. The count of acknowledgments alone would hide it.
+        for pos, i in enumerate([*range(size - 1), size - 2], 2):
+            records.append({"checkpoint": pos, "event": "native_effect", "call_succeeded": True,
+                            "call_arguments": {"label": f"contact-{i}", "person": i},
+                            "data": {"tool": "group__add", "count": size, "batch_index": i,
+                                     "sources": {"r1": {"fields": {"label": "name", "person": "id"}}}}})
+        summary = shared_prefix_summary(records)
+        pairs = summary["confirmed_effects_by_tool"]["group__add"]["source_bindings"]["r1"]
+        self.assertEqual(pairs["id -> person"]["exact_at_same_index"], size)
+        comparison = pairs["name -> label"]
+        self.assertEqual((comparison["distinct_source_rows"], comparison["source_rows"]), (34, 35))
+        self.assertEqual(len(comparison["different_values_row_source_argument"]), 32)
+        pending = {"request": {}, "evidence": {"shared_prefix": summary}, "shared_records": records}
+        judge = Mock()
+        judge.judge.return_value = {"index": 2}
+        finish_retention_judgment({"pending_judgment": pending, "local_judgments": 0}, judge, Path("unused"))
+        lookup = judge.judge.call_args.kwargs["lookup"]
+        page = lookup("source_bindings", source="r1", tool="group__add", field="name", argument="label", offset=32)
+        self.assertEqual(page["total"], size)
+        self.assertEqual([(p["row"], p["argument_value"]) for p in page["pairs"]],
+                         [(33, "contact-32"), (34, "contact-33"), (34, "contact-33")])
+
     def test_cross_draft_verdict_reuses_only_the_same_first_divergence_with_complete_evidence(self):
         saved = request(["one", "two"])
         different = request(["two", "one"])
