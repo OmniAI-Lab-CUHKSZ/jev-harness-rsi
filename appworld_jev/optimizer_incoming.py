@@ -8,8 +8,7 @@ from pathlib import Path
 
 from optimizer_campaign import runner_env
 from optimizer_evidence import ExecutionEvidence, no_official_call
-from optimizer_impact import impact_case
-from optimizer_retention import version_stream
+from optimizer_impact import impact_case, replay_cases
 from optimizer_review import trace_events
 from optimizer_sol import save
 from optimizer_tools import compact_value, execution_highlights, read, successful_public_response
@@ -76,16 +75,17 @@ def build_report(root, archive, rows, patches):
             continue
         valid[task] = row
     versions = dict.fromkeys(p[key] for p in patches for key in ("parent", "version"))
+
+    def replay(stream, task, row):
+        try:
+            return impact_case(stream, row, functions, events=[e for _, e in events[task]])
+        except (OSError, ValueError) as exc:
+            return {"reuse": False, "reason": str(exc)}
+
     for version in versions:
-        results = {}
-        if (root / "versions" / version / "catalog.json").is_file() and valid:
-            with version_stream(root / "versions" / version, archive, root / "public_returns.json") as stream:
-                for task, row in valid.items():
-                    try:
-                        results[task] = impact_case(stream, row, functions, events=[e for _, e in events[task]])
-                    except (OSError, ValueError) as exc:
-                        results[task] = {"reuse": False, "reason": str(exc)}
-        replays[version] = results
+        directory = root / "versions" / version
+        replays[version] = (replay_cases(directory, archive, root / "public_returns.json", valid, replay)
+                            if (directory / "catalog.json").is_file() else {})
     full, summaries = {}, []
     for patch in patches:
         parent, child = patch["parent"], patch["version"]

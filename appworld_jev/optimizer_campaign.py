@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from active_version import DEFAULT_HISTORY, DEFAULT_RETURNS, DEFAULT_VERSION
@@ -230,15 +230,24 @@ class NativeTrials:
         self.root, self.archive, self.node, self.ports = root, archive, node, ports
         self.semantic_judge = semantic_judge
 
-    def run(self, version, tasks, seed, out, references=None):
+    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None):
         tasks = sorted(set(tasks))
         if not tasks:
             return {}
         out.mkdir(parents=True, exist_ok=True)
         spec = {"tasks": tasks, "version": version, "seed": seed, "replay": bool(references)}
+        if prefix_references:
+            prefixes = {t: prefix_references[t]["folder"] for t in tasks if t in prefix_references}
+            if prefixes:
+                spec["trial_prefixes"] = prefixes
         sample = out / "sample.json"
-        if sample.exists() and read(sample) != spec:
-            raise ValueError(f"Different trial already occupies {out}")
+        if sample.exists():
+            previous = read(sample)
+            if {k: v for k, v in previous.items() if k != "trial_prefixes"} != {
+                    k: v for k, v in spec.items() if k != "trial_prefixes"}:
+                raise ValueError(f"Different trial already occupies {out}")
+            # Finish interrupted trials with their original prefix choice, including older cold runs.
+            spec = previous
         source = self.root / "versions" / version
         save(sample, spec)
         shutil.copyfile(source / "catalog.json", out / "catalog.json")
@@ -255,6 +264,10 @@ class NativeTrials:
                 index = out / "replay_index.json"
                 save(index, {t: references[t]["folder"] for t in tasks})
                 cmd.extend(["--replay-index", str(index)])
+            elif prefixes := spec.get("trial_prefixes"):
+                index = out / "trial_replay_index.json"
+                save(index, prefixes)
+                cmd.extend(["--trial-replay-index", str(index)])
             limit = read(self.archive / "configuration.json")["execution"]["timeout_seconds"]
             # A component can loop without producing any trace, model request or API call.
             # Allow startup and scoring in addition to the existing per-task wall-clock limit.
@@ -450,16 +463,23 @@ def verify(phase, runner, parent, version, current, protected, targets, out, *, 
     return retain_successes(runner, parent, version, protected, checked, out, evidence, trials)
 
 
-def retain_successes(runner, parent, version, protected, checked, out, evidence, trials, *, require_determined=False):
+def retain_successes(runner, parent, version, protected, checked, out, evidence, trials, *, require_determined=False,
+                     replayed_successes=None):
+    replayed_successes = replayed_successes or {}
     by_seed = defaultdict(dict)
     for key, row in protected.items():
-        if key not in checked:
+        if key not in checked and key not in replayed_successes:
             by_seed[row["seed"]][row["task_id"]] = row
     outcomes = defaultdict(int)
     losses, unresolved = {}, {}
     checked_steps = {key: {"status": "official_success", "success": True,
                            **{k: checked[key][k] for k in ("task_id", "seed", "version") if k in checked[key]}}
                      for key in protected if key in checked}
+    for key, proof in replayed_successes.items():
+        original = protected[key]
+        checked_steps[key] = {"task_id": original["task_id"], "seed": original["seed"], "status": "unchanged",
+                              "first_change": None, "replay_checkpoints": proof["checkpoints"]}
+        outcomes["unchanged"] += 1
     judgments_reused = 0
     for old_seed, group in sorted(by_seed.items()):
         rows = runner.retain(parent, version, group, out / f"local_{old_seed}")
@@ -479,6 +499,8 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
                     undetermined=list(unresolved), local_feedback=[*losses.values(), *unresolved.values()])
     if judgments_reused:
         evidence["reused_local_judgments"] = judgments_reused
+    if replayed_successes:
+        evidence["exact_replays_also_used_for_refresh"] = len(replayed_successes)
     if losses:
         return False, trials, {}, {**evidence, "protected_results": checked_steps, "reason": "first step regressed on a protected task",
                                   "next_action": "repair_first_divergent_action_on_protected_task"}
@@ -765,6 +787,16 @@ def saved_preview(root, path, runner, parent, version, message, origins):
 
 def run_phase(root, batch, phase, parent, current, initial, history, protected, runner, provider, limits, earlier=(),
               workflow=None):
+    from optimizer_review import AccountSol
+
+    context = provider.conversation() if workflow is not None and isinstance(provider, AccountSol) else nullcontext(provider)
+    with context as actor:
+        return run_category(root, batch, phase, parent, current, initial, history, protected, runner, actor, limits,
+                            earlier, workflow)
+
+
+def run_category(root, batch, phase, parent, current, initial, history, protected, runner, provider, limits, earlier,
+                 workflow):
     out = root / "rounds" / batch / phase
     final = out / "decision.json"
     if final.is_file():

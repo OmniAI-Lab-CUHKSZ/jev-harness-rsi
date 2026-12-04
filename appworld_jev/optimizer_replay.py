@@ -3,9 +3,12 @@
 import json
 from copy import deepcopy
 
+from optimizer_retention import equal
+
 
 OBSERVED = {"api", "api_action", "tool_batch", "native_operation", "native_effect", "native_observation",
-            "program_bound", "program_run", "work_state", "semantic_menu", "jev_choice", "handoff"}
+            "program_bound", "program_run", "work_state", "semantic_menu", "jev_choice", "handoff",
+            "native_feedback", "execution_error", "native_generated_binding", "native_discovery"}
 
 
 class ModelUsage:
@@ -42,13 +45,14 @@ class PrefixModel:
         with trace_path.open(encoding="utf-8-sig") as stream:
             self.history = [e for line in stream if (e := json.loads(line))["event"] in OBSERVED | {"model"}]
         self.index = self.seen = self.reused = self.fresh = 0
+        self.reused_tokens = 0
         self.change = None
 
     def observe(self, events):
         for i in range(self.seen, len(events)):
             event = events[i]
             if event["event"] in OBSERVED and self.change is None:
-                if self.index >= len(self.history) or event != self.history[self.index]:
+                if self.index >= len(self.history) or not equal(event, self.history[self.index]):
                     self.change = f"changed {event['event']} at trace line {i + 1}"
                 else:
                     self.index += 1
@@ -59,10 +63,14 @@ class PrefixModel:
         if self.change is None:
             old = self.history[self.index] if self.index < len(self.history) else {}
             if (old.get("event") == "model" and old["operation"] == operation
-                    and old["request"] == values and "error" not in old["response"]):
+                    and equal(old["request"], values) and "error" not in old["response"]):
                 self.index += 1
                 self.reused += 1
-                return deepcopy(old["response"])
+                response = old["response"]
+                self.reused_tokens += response.get("input_tokens", 0) + response.get("output_tokens", 0)
+                if operation == "decide":
+                    self.reused_tokens += response.get("readout_tokens", 0)
+                return deepcopy(response)
             self.change = f"changed {operation} request at trace line {len(self.executor.trace.events) + 1}"
         self.fresh += 1
         return self.live.request(operation, **values)
@@ -71,4 +79,5 @@ class PrefixModel:
         self.observe(self.executor.trace.events)
         if self.change is None and self.index != len(self.history):
             self.change = "candidate finished before the recorded prefix"
-        return {"reused_model_calls": self.reused, "live_model_calls": self.fresh, "first_change": self.change}
+        return {"reused_model_calls": self.reused, "live_model_calls": self.fresh,
+                "reused_model_tokens": self.reused_tokens, "first_change": self.change}

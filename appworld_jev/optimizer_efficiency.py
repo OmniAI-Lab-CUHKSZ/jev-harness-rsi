@@ -4,8 +4,8 @@ import ast
 import json
 from collections import Counter
 
-from optimizer_impact import impact_case
-from optimizer_retention import equal, version_stream
+from optimizer_impact import impact_case, replay_cases
+from optimizer_retention import equal
 from optimizer_review import anchors, measured_span, tokens, trace_events
 from optimizer_sol import FILES, resource_text
 from optimizer_tools import compact_value, read
@@ -190,10 +190,11 @@ def consolidation_evidence(root, archive, parent, version, targets, rows, spec, 
             if node:
                 line = min([node.lineno, *(d.lineno for d in node.decorator_list)])
                 files.setdefault(file, {})[line] = label
-        watch = {"files": files}
-        with version_stream(directory, archive, root / "public_returns.json", watch=watch) as stream:
-            for task in targets:
-                observed[task][side] = impact_case(stream, cases[task], functions)
+        replayed = replay_cases(directory, archive, root / "public_returns.json",
+                                {task: cases[task] for task in targets},
+                                lambda stream, _, row: impact_case(stream, row, functions), watch={"files": files})
+        for task, evidence in replayed.items():
+            observed[task][side] = evidence
     if min_scenarios:
         return shared_scenarios(rows, observed, min_scenarios, spec, lambda entry:
                                 bool(entry["candidate"].get("observed_function_calls", {}).get("shared")))

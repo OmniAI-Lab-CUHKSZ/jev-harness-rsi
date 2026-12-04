@@ -9,8 +9,11 @@ from optimizer_sol import EFFORT, MODEL, budgeted_turn, save
 from optimizer_tools import compact_value, public_event, read
 
 
+JUDGMENT_WORKERS = 4
+
+
 def parallel_judgments(check, items):
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=JUDGMENT_WORKERS) as pool:
         return list(pool.map(check, items))
 
 

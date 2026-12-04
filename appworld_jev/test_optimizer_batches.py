@@ -2,15 +2,16 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 
 from active_version import DEFAULT_RETURNS, DEFAULT_VERSION
 from optimizer_batches import STAGES, ServiceTrials, initialize_batches, refresh, train_batches
 from optimizer_batch_verify import BatchWorkflow, failed_trial_feedback, local_defect, sampled_rows
-from optimizer_campaign import CandidateError, NativeTrials, excerpt, inspect_windows, read, run_phase
+from optimizer_campaign import CandidateError, NativeTrials, excerpt, inspect_windows, read, retain_successes, run_phase
 from optimizer_local_checks import evaluate_checks, normalize_checks, observed_failure
-from optimizer_review import AccountSol, anchors, declared_defaults, measured_span, review_all, review_one, review_reply, trajectory
+from optimizer_review import (AccountSol, anchors, declared_defaults, measured_span, review_all, review_one, review_queue,
+                              review_reply, trajectory)
 from optimizer_sol import phase_kind, save
 from optimizer_sol_judge import SolJudge
 from optimizer_tools import ARCHIVE, public_event
@@ -58,6 +59,78 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(review_reply(answer + " extra"), answer)
         competing = answer + ' {"action":"review","findings":[]}'
         self.assertEqual(review_reply(competing), competing)
+
+    def test_category_deltas_keep_explicit_reads_and_clear_stale_fields(self):
+        actor = AccountSol(Path("unused"), continuing_phase=True)
+        initial = {"turn": 1, "current": ["task"], "repair_selection": {"reason": "failure"},
+                   "requested_evidence": [{"id": "E1"}], "remaining_budget": 10}
+        self.assertEqual(actor.phase_input(initial, first=True), initial)
+        current = {"turn": 2, "current": ["task"], "requested_evidence": [{"id": "E1"}], "remaining_budget": 9}
+        self.assertEqual(actor.phase_input(current, first=False), {"turn": 2, "requested_evidence": [{"id": "E1"}],
+                                                                  "remaining_budget": 9, "removed_fields": ["repair_selection"]})
+
+    def test_scored_tasks_are_reviewed_while_another_episode_is_running(self):
+        self.initialize()
+        first_reviewed = Event()
+        runner = ServiceTrials(self.root, self.root, self.root / "services")
+
+        def finish_task(lane, task):
+            if task == "last":
+                self.assertTrue(first_reviewed.wait(5))
+            return row(task)
+
+        def review(*args, **kwargs):
+            task = args[3]["task_id"]
+            if task == "first":
+                first_reviewed.set()
+            return {"task": task}
+
+        with patch.object(runner, "endpoints", return_value={"endpoint": (None, 2)}), \
+                patch("optimizer_review.review_one", side_effect=review), \
+                review_queue(self.root, "b01", "repair_1", "start", Mock()) as (enqueue, collect):
+            rows = runner.dispatch(["first", "last"], finish_task, on_result=enqueue)
+            self.assertEqual(collect(rows), {"first": {"task": "first"}, "last": {"task": "last"}})
+
+    def test_draft_judgment_starts_on_the_first_scored_candidate(self):
+        workflow = self.workflow({"A": ["binding"], "B": ["binding"]})
+        workflow.runner.semantic_judge = Mock()
+        first_judged = Event()
+        revised = {t: row(t, version="draft") for t in ("A", "B")}
+        impact = {t: {"reuse": False} for t in revised}
+
+        def sample(*args, **kwargs):
+            on_result = kwargs["on_result"]
+            on_result("A", revised["A"], impact["A"])
+            self.assertTrue(first_judged.wait(5))
+            on_result("B", revised["B"], impact["B"])
+            return revised, impact
+
+        def judge(finding, *args):
+            if finding["id"] == "A/1":
+                first_judged.set()
+            return {"verdict": "resolved"}
+
+        focus = {"targets": ["A", "B"], "members": ["A/1", "B/1"]}
+        with patch.object(workflow, "verify_defect", side_effect=judge), \
+                patch("optimizer_batch_verify.sampled_rows", side_effect=sample), \
+                patch("optimizer_batch_verify.trace_events", return_value=[]), \
+                patch("optimizer_batch_verify.target_execution_feedback", return_value={}):
+            accepted, _, _, evidence = workflow.verify("draft", focus, {}, self.root)
+        self.assertTrue(accepted)
+        self.assertEqual(list(evidence["finding_verdicts"]), ["A/1", "B/1"])
+
+    def test_exact_old_trace_proof_only_replaces_its_own_comparison(self):
+        known, changed = row("same", True), row("changed", True)
+        protected = {"same@1": known, "changed@1": changed}
+        runner = Mock()
+        runner.retain.return_value = {"changed": {**changed, "status": "regression"}}
+        accepted, _, _, evidence = retain_successes(runner, "start", "draft", protected, {}, self.root, {}, {},
+                                                   require_determined=True,
+                                                   replayed_successes={"same@1": {"reuse": True, "checkpoints": 12}})
+        self.assertFalse(accepted)
+        self.assertEqual(runner.retain.call_args.args[2], {"changed": changed})
+        self.assertEqual(evidence["protected_results"]["same@1"]["replay_checkpoints"], 12)
+        self.assertEqual(evidence["lost"], ["changed@1"])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -849,26 +922,35 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(w.runner.semantic_judge.judge.call_count, 2)
                 w.runner.retain.assert_called_once()
 
-    def test_old_task_sol_judgments_run_after_replay_in_an_independent_pool(self):
+    def test_old_task_sol_judgments_overlap_other_replays_in_an_independent_pool(self):
         runner = ServiceTrials(self.root, ARCHIVE, self.root / "services", semantic_judge=Mock())
-        rows = {task: row(task, True) for task in ("A", "B")}
+        rows = {task: row(task, True) for task in ("A", "B", "C")}
         lane = Mock()
-        lane.replay_retention.side_effect = lambda _p, _v, items, _out: {
-            task: {**reference, "pending_judgment": True} for task, reference in items.items()}
         ready = Barrier(2)
+        judged = Event()
+
+        def replay(_parent, _version, cases, _out):
+            task, reference = next(iter(cases.items()))
+            if task == "C":
+                self.assertTrue(judged.wait(5))
+                return {task: {**reference, "status": "unchanged"}}
+            return {task: {**reference, "pending_judgment": True}}
+
+        lane.replay_retention.side_effect = replay
 
         def judge(record, _judge, _out):
-            self.assertEqual(lane.replay_retention.call_count, 2)
             ready.wait(timeout=5)
+            judged.set()
             return {"task_id": record["task_id"], "status": "valid_alternative"}
 
         directory = self.root / "retention"
-        with (patch.object(runner, "dispatch", side_effect=lambda tasks, call: {t: call(lane, t) for t in tasks}),
+        with (patch.object(runner, "endpoints", return_value={"endpoint": (lane, 3)}),
               patch("optimizer_sol_judge.finish_retention_judgment", side_effect=judge)):
             outcomes = runner.retain("start", "draft", rows, directory)
-        self.assertEqual(list(outcomes), ["A", "B"])
-        for task, verdict in outcomes.items():
-            self.assertEqual(read(directory / task / task / "local.json"), verdict)
+        self.assertEqual({task: result["status"] for task, result in outcomes.items()},
+                         {"A": "valid_alternative", "B": "valid_alternative", "C": "unchanged"})
+        for task in ("A", "B"):
+            self.assertEqual(read(directory / task / task / "local.json"), outcomes[task])
 
     @patch("optimizer_batch_verify.trace_events", return_value=[])
     def test_multi_cause_membership_is_complete_and_tasks_are_selected_automatically(self, _):
@@ -1394,6 +1476,24 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(candidates["A"]["folder"], "previous-A")
         self.assertEqual(impact["A"]["reference"], "previous_draft")
         self.assertEqual([call.args[1]["task_id"] for call in replay.call_args_list], ["A", "A", "B", "B", "C"])
+
+    @patch("optimizer_impact.version_stream")
+    @patch("optimizer_impact.impact_case")
+    def test_fresh_suffix_uses_the_longest_compatible_trial_prefix(self, replay, _):
+        original = {"A": row("A"), "B": row("B"), "C": row("C")}
+        previous = {t: {**original[t], "folder": "previous-" + t} for t in original}
+        previous["C"]["seed"] = 2
+        replay.side_effect = lambda stream, case, functions: {
+            "reuse": False, "matched_model_calls": 7 if case["folder"] == "previous-A" else 2}
+        runner = Mock()
+        runner.archive = self.root / "archive"
+        save(runner.archive / "offline/public_functions.json", [])
+        runner.run.return_value = {t: row(t, version="draft2") for t in original}
+        _, impact = sampled_rows(self.root, runner, "draft2", original, original, self.root / "trial",
+                                previous=previous)
+        self.assertEqual(impact["A"]["prefix_model_calls"], 7)
+        self.assertEqual(runner.run.call_args.kwargs["prefix_references"],
+                         {"A": previous["A"], "B": original["B"], "C": original["C"]})
 
     def test_earlier_evidence_can_be_attached_by_id(self):
         self.initialize()

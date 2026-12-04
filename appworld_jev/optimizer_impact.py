@@ -2,12 +2,33 @@
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
 from optimizer_evidence import public_step
 from optimizer_retention import IMPACT_EVENTS, IO, MODEL, cursor, equal, version_stream
 from optimizer_sol import save
 from optimizer_tools import read
+
+
+def replay_cases(directory, archive, returns, rows, check, *, watch=None):
+    """Reuse one isolated version worker per lane across independent task recordings."""
+    entries = list(rows.items())
+    if not entries:
+        return {}
+
+    def lane(items):
+        with version_stream(directory, archive, returns, watch=watch) as stream:
+            return {task: check(stream, task, row) for task, row in items}
+
+    if len(entries) <= 3:
+        return lane(entries)
+    entries.sort(key=lambda item: -item[1].get("total_tokens", 0))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        groups = (entries[index::4] for index in range(4))
+        result = {task: value for group in pool.map(lane, groups) for task, value in group.items()}
+    return {task: result[task] for task in rows}
 
 
 def observe_divergence(line, expected, args, answer, frame, advance):
@@ -48,6 +69,7 @@ def impact_case(stream, row, functions, *, events=None):
             tape.append((i + 1, *requests[i]))
         elif kind in IMPACT_EVENTS:
             tape.append((i + 1, kind, {k: v for k, v in event.items() if k != "event"}, None))
+    prefix = {"matched_model_calls": 0, "matched_model_tokens": 0}
     with cursor(stream, (task, row["seed"], settings, "impact")) as (frame, advance):
         if frame[0] != "prepare":
             return {"reuse": False, "line": 1, "reason": f"candidate starts with {frame[0]}"}
@@ -59,19 +81,27 @@ def impact_case(stream, row, functions, *, events=None):
                 if kind == "call":
                     actual["arguments"].pop("raise_on_failure", None)
             if kind == "bind_progress" or kind == "need_world":
-                return {"reuse": False, "line": line, "reason": "public recording lacks complete inputs"}
+                return {"reuse": False, "line": line, "reason": "public recording lacks complete inputs",
+                        **prefix}
             if kind != expected or not equal(actual, args):
                 return {"reuse": False, "line": line, "reason": "different request or observable effect",
-                        "recorded": expected, "candidate": kind,
+                        "recorded": expected, "candidate": kind, **prefix,
                         "replay": observe_divergence(line, expected, args, answer, frame, advance)}
-            if kind in MODEL and answer.get("error"):
-                return {"reuse": False, "line": line, "reason": "recorded inference unavailable"}
+            if kind in MODEL:
+                if answer.get("error"):
+                    return {"reuse": False, "line": line, "reason": "recorded inference unavailable",
+                            **prefix}
+                prefix["matched_model_calls"] += 1
+                prefix["matched_model_tokens"] += sum(answer.get(k, 0) for k in ("input_tokens", "output_tokens"))
+                if kind == "decide":
+                    prefix["matched_model_tokens"] += answer.get("readout_tokens", 0)
             frame = advance(answer)
         if frame[0] != "end" or "error" in frame[1]:
-            return {"reuse": False, "line": len(events), "reason": "candidate continued or failed after the trace"}
+            return {"reuse": False, "line": len(events), "reason": "candidate continued or failed after the trace",
+                    **prefix}
         done = any(e.get("response", {}).get("done") for e in events if e["event"] in {"api", "tool_batch"})
         if frame[1].get("done") != done:
-            return {"reuse": False, "line": len(events), "reason": "different termination"}
+            return {"reuse": False, "line": len(events), "reason": "different termination", **prefix}
         result = {"reuse": True, "checkpoints": len(tape), "reason": "identical recorded path to termination"}
         if "observed_function_calls" in frame[1]:
             result["observed_function_calls"] = frame[1]["observed_function_calls"]
@@ -92,17 +122,28 @@ def impacts(root, archive, version, rows, out, *, previous=None):
         if str(archive / "deployment/src") not in sys.path:
             sys.path.insert(0, str(archive / "deployment/src"))
         functions = read(archive / "offline/public_functions.json")
-        with version_stream(root / "versions" / version, archive, root / "public_returns.json") as stream:
-            for task, row in todo.items():
-                against_parent = impact_case(stream, row, functions)
-                last = previous.get(task)
-                if not against_parent["reuse"] and last and last["folder"] != row["folder"] and all(
-                        last[k] == row[k] for k in ("task_id", "seed", "conditions")):
-                    against_previous = impact_case(stream, last, functions)
-                    if against_previous["reuse"]:
-                        against_parent = {**against_previous, "reference": "previous_draft",
-                                          "recorded_version": last["version"],
-                                          "first_parent_difference": against_parent}
-                decisions[task] = against_parent
+        writer = Lock()
+
+        def prefix_length(proof):
+            return proof.get("matched_model_calls", 0), proof.get("matched_model_tokens", 0)
+
+        def compare(stream, task, row):
+            result = impact_case(stream, row, functions)
+            last = previous.get(task)
+            if not result["reuse"] and last and last["folder"] != row["folder"] and all(
+                    last[k] == row[k] for k in ("task_id", "seed", "conditions")):
+                alternate = impact_case(stream, last, functions)
+                if alternate["reuse"]:
+                    result = {**alternate, "reference": "previous_draft", "recorded_version": last["version"],
+                              "first_parent_difference": result}
+                elif prefix_length(alternate) > prefix_length(result):
+                    result = {**result, "prefix_reference": "previous_draft",
+                              "prefix_model_calls": alternate["matched_model_calls"],
+                              "prefix_model_tokens": alternate.get("matched_model_tokens", 0)}
+            with writer:
+                decisions[task] = result
                 save(file, decisions)
+            return result
+
+        replay_cases(root / "versions" / version, archive, root / "public_returns.json", todo, compare)
     return {t: decisions[t] for t in rows}

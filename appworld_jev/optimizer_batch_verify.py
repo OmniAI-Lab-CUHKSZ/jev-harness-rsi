@@ -2,7 +2,9 @@
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
 
 from optimizer_campaign import VARIANT_PROBES, check_pairs, pair_key, retain_successes, successes, token_sum
 from optimizer_efficiency import consolidation_evidence, measure_finding
@@ -277,17 +279,42 @@ worth attempting within the remaining turns, return {"action":"skip","reason":"w
 """
 
 
-def sampled_rows(root, runner, version, current, tasks, out, *, previous=None):
+def sampled_rows(root, runner, version, current, tasks, out, *, previous=None, on_result=None):
+    from optimizer_batches import ServiceTrials
+
     subset = {t: current[t] for t in tasks}
     impact = impacts(root, runner.archive, version, subset, out, previous=previous)
     changed = [t for t in subset if not impact[t]["reuse"]]
     rows = {t: previous[t] if impact[t].get("reference") == "previous_draft" else r
             for t, r in subset.items() if impact[t]["reuse"]}
+    if on_result is not None:
+        for t, row in rows.items():
+            on_result(t, row, impact[t])
     if changed:
         seed = subset[changed[0]]["seed"]
         if any(subset[t]["seed"] != seed for t in changed):
             raise ValueError("Current batch rows must use one execution seed")
-        rows.update(runner.run(version, changed, seed, out / "runs"))
+        prefixes = {}
+        for task in changed:
+            entry = impact[task]
+            if entry.get("prefix_reference") == "previous_draft":
+                prefixes[task] = previous[task]
+            elif entry.get("matched_model_calls", 0):
+                prefixes[task] = subset[task]
+        options = {"prefix_references": prefixes} if prefixes else {}
+
+        def record(task, row):
+            check_pairs({task: subset[task]}, {task: row})
+            on_result(task, row, impact[task])
+
+        streaming = on_result is not None and isinstance(runner, ServiceTrials)
+        if streaming:
+            options["on_result"] = record
+        fresh = runner.run(version, changed, seed, out / "runs", **options)
+        if on_result is not None and not streaming:
+            for task, row in fresh.items():
+                record(task, row)
+        rows.update(fresh)
     check_pairs(subset, rows)
     save(out / "rows.json", rows)
     return rows, impact
@@ -915,52 +942,78 @@ class BatchWorkflow:
         consolidate = self.efficiency and any(f.get("kind") == "consolidation" for f in findings)
         merge_min_scenarios = (self.stage_budget or {}).get("merge_min_scenarios")
         current = {t: row for t, row in self.current.items() if row["success"]} if consolidate else targets
-        if recorded is None:
-            rows, impact = sampled_rows(self.root, self.runner, version, current, current, out / "targets",
-                                        previous=previous_trials(out))
-            retained = {}
-        else:
-            rows, impact, retained = recorded
+        retained = {} if recorded is None else recorded[2]
         checks_for = focus.get("public_checks", {})
         defaults = self.defaults() if self.efficiency or checks_for else {}
-        regressed = {t: r for t, r in current.items() if consolidate and not rows[t]["success"]}
-        results = target_execution_feedback({**targets, **regressed}, rows)
 
         by_task = {}
         for finding in findings:
             if finding["id"] not in retained:
                 by_task.setdefault(finding["task"], []).append(finding)
 
-        def check(lane, finding, original, revised):
+        def check(lane, finding, original, revised, row, entry, target_result=None):
             task = finding["task"]
             if consolidate and merge_min_scenarios:
-                return {"verdict": "preserved" if rows[task]["success"] else "consolidation_unverified",
-                        "status": "official_success" if rows[task]["success"] else "official_outcome_failed"}
+                return {"verdict": "preserved" if row["success"] else "consolidation_unverified",
+                        "status": "official_success" if row["success"] else "official_outcome_failed"}
             if self.efficiency:
-                return measure_finding(finding, original, revised, defaults, rows[task]["success"],
-                                       results.get(pair_key(rows[task])))
-            if impact[task]["reuse"] and impact[task].get("reference") != "previous_draft":
+                return measure_finding(finding, original, revised, defaults, row["success"], target_result)
+            if entry["reuse"] and entry.get("reference") != "previous_draft":
                 return {"verdict": "still_present", "reason": "complete trajectory unchanged",
                         "status": "unchanged_path", "next_action": "revise_harness_at_cited_parent_site",
                         "parent_excerpt": snippet(trajectory(original), finding["start"], finding["end"], 1000)}
-            return self.verify_defect(finding, focus, lane, current[task], rows[task],
-                                      original, revised, defaults, out, impact[task])
+            return self.verify_defect(finding, focus, lane, current[task], row,
+                                      original, revised, defaults, out, entry)
+
+        def traces_for(task, row):
+            original = trace_events(current[task])
+            revised = original if current[task] is row else trace_events(row)
+            return original, revised
+
+        from optimizer_sol_judge import JUDGMENT_WORKERS
+
+        parallel = not self.efficiency and getattr(self.runner, "semantic_judge", None) is not None
+        with ThreadPoolExecutor(max_workers=JUDGMENT_WORKERS) as pool:
+            jobs = {}
+
+            def examine_finding(finding, traces, row, entry):
+                return check(self.runner, finding, *traces.result(), row, entry)
+
+            def enqueue(task, row, entry):
+                if task in by_task:
+                    traces = pool.submit(traces_for, task, row)
+                    for finding in by_task[task]:
+                        jobs[finding["id"]] = pool.submit(examine_finding, finding, traces, row, entry)
+
+            if recorded is None:
+                options = {"on_result": enqueue} if parallel else {}
+                try:
+                    rows, impact = sampled_rows(self.root, self.runner, version, current, current, out / "targets",
+                                                previous=previous_trials(out), **options)
+                except BaseException:
+                    for job in jobs.values():
+                        job.cancel()
+                    raise
+            else:
+                rows, impact, _ = recorded
+
+            if parallel:
+                # The official row and full trace must be available before any local verdict.
+                for task in sorted(by_task):
+                    if by_task[task][0]["id"] not in jobs:
+                        enqueue(task, rows[task], impact[task])
+                verdicts = {f["id"]: jobs[f["id"]].result() for task in sorted(by_task) for f in by_task[task]}
+
+        regressed = {t: r for t, r in current.items() if consolidate and not rows[t]["success"]}
+        results = target_execution_feedback({**targets, **regressed}, rows)
 
         def examine(lane, task):
-            original, revised = trace_events(current[task]), trace_events(rows[task])
-            return {finding["id"]: check(lane, finding, original, revised) for finding in by_task[task]}
+            row = rows[task]
+            original, revised = traces_for(task, row)
+            return {f["id"]: check(lane, f, original, revised, row, impact[task], results.get(pair_key(row)))
+                    for f in by_task[task]}
 
-        if not self.efficiency and getattr(self.runner, "semantic_judge", None) is not None:
-            from optimizer_sol_judge import parallel_judgments
-
-            traces = {task: (trace_events(current[task]), trace_events(rows[task])) for task in by_task}
-
-            def examine_finding(finding):
-                return finding["id"], check(self.runner, finding, *traces[finding["task"]])
-
-            verdicts = dict(parallel_judgments(examine_finding,
-                                              [finding for task in sorted(by_task) for finding in by_task[task]]))
-        else:
+        if not parallel:
             checks = (self.runner.dispatch(by_task, examine) if hasattr(self.runner, "dispatch")
                       else {task: examine(self.runner, task) for task in sorted(by_task)})
             verdicts = {key: value for outcomes in checks.values() for key, value in outcomes.items()}
@@ -982,8 +1035,15 @@ class BatchWorkflow:
             if proof["status"] != "verified":
                 return False, rows, {}, {**feedback, "reason": "shared implementation not verified"}
         protected.update(successes(self.current))
-        return retain_successes(self.runner, self.parent, version, protected, successes(rows), out, feedback, rows,
-                                require_determined=True)
+        checked = successes(rows)
+        candidates = {t: row for t, row in self.current.items() if row["success"] and t not in impact
+                      and pair_key(row) not in checked and (Path(row["folder"]) / "trace.jsonl").is_file()}
+        replayed_successes = {}
+        if candidates:
+            proofs = impacts(self.root, self.runner.archive, version, candidates, out / "protected_impact")
+            replayed_successes = {pair_key(candidates[t]): proof for t, proof in proofs.items() if proof["reuse"]}
+        return retain_successes(self.runner, self.parent, version, protected, checked, out, feedback, rows,
+                                require_determined=True, replayed_successes=replayed_successes)
 
     def verify_defect(self, finding, focus, lane, parent_row, row, original, revised, defaults, out, impact):
         key = finding["id"]

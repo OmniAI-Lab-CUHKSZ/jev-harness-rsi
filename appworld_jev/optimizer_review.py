@@ -8,8 +8,12 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from optimizer_local_checks import CHECK_INSTRUCTIONS
+from optimizer_retention import equal
 from optimizer_sol import ResponsesSol, budgeted_turn, phase_kind, save
 from optimizer_tools import compact_value, execution_highlights, official_check_summary, public_event, read, training_trace
+
+
+REVIEW_WORKERS = 8
 
 
 def review_reply(answer):
@@ -28,21 +32,23 @@ def review_reply(answer):
 class AccountSol:
     parameters = ResponsesSol.parameters
 
-    def __init__(self, root, *, continuing_review=False):
+    def __init__(self, root, *, continuing_review=False, continuing_phase=False):
         self.root = root
         self.continuing_review = continuing_review
+        self.continuing_phase = continuing_phase
         self.session = self.thread = self.configuration = None
         self.evidence_ids, self.site_lines = set(), set()
+        self.phase_data = {}
         os.environ.setdefault("JEV_SOL_PROVIDER", "openai_http")
 
     @contextmanager
-    def review_session(self):
-        reviewer = AccountSol(self.root, continuing_review=True)
+    def conversation(self, *, review=False):
+        actor = AccountSol(self.root, continuing_review=review, continuing_phase=not review)
         try:
-            yield reviewer
+            yield actor
         finally:
-            if reviewer.session is not None:
-                reviewer.session.close()
+            if actor.session is not None:
+                actor.session.close()
 
     def review_input(self, data, *, first):
         if first:
@@ -67,6 +73,16 @@ class AccountSol:
                 "feedback": data["feedback"],
                 **({"previous_findings": data["previous_findings"]} if "previous_findings" in data else {})}
 
+    def phase_input(self, data, *, first):
+        previous, self.phase_data = self.phase_data, data
+        if first:
+            return data
+        updates = {key: value for key, value in data.items()
+                   if key == "requested_evidence" or key not in previous or not equal(previous[key], value)}
+        if removed := sorted(previous.keys() - data.keys()):
+            updates["removed_fields"] = removed
+        return updates
+
     def generate(self, request):
         from jev_harness.sol_account import SolAccount
 
@@ -76,8 +92,9 @@ class AccountSol:
             folder = folder / "reviews" / data["review_task"]
         folder = folder / f"turn_{data['turn']:02d}"
         first = self.session is None
+        continuing = self.continuing_review or self.continuing_phase
         session = SolAccount(folder, folder) if first else self.session
-        if self.continuing_review:
+        if continuing:
             self.session = session
         try:
             if first:
@@ -87,8 +104,13 @@ class AccountSol:
                                      "contain new evidence and feedback. Use earlier records for what you have "
                                      "already established. already_open identifies the same window above. Request its "
                                      "evidence ID to see its full contents again if needed. Cite the original trace lines.")
+                elif self.continuing_phase:
+                    instructions += (" This thread covers one optimization category. The first message contains the complete "
+                                     "task context. Later messages supply changed fields and requested evidence. Keep the "
+                                     "most recent value of each field. A field listed in removed_fields is no longer current. "
+                                     "Use the original evidence IDs to request material again.")
                 thread = session.start(folder, instructions)
-                if self.continuing_review:
+                if continuing:
                     self.thread = thread
                     self.configuration = read(folder / "model.json")
             else:
@@ -97,13 +119,15 @@ class AccountSol:
             prompt = request["input"]
             if self.continuing_review:
                 prompt = json.dumps(self.review_input(data, first=first), ensure_ascii=False, separators=(",", ":"))
+            elif self.continuing_phase:
+                prompt = json.dumps(self.phase_input(data, first=first), ensure_ascii=False, separators=(",", ":"))
             answer = session.turn(thread, prompt, folder)
             if self.continuing_review:
                 answer = review_reply(answer)
             usage = read(folder / "usage.json")
             return answer, usage.get("inputTokens"), usage.get("outputTokens")
         finally:
-            if not self.continuing_review:
+            if not continuing:
                 session.close()
 
 
@@ -533,12 +557,12 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     return result
 
 
-def review_all(root, batch, phase, parent, current, provider, workers=6, *, previous_stage=None, prior_repairs=None,
-               prior_reviews=None):
+@contextmanager
+def review_queue(root, batch, phase, parent, provider, workers=REVIEW_WORKERS, *, previous_stage=None,
+                 prior_repairs=None, prior_reviews=None):
     from optimizer_campaign import source_index
 
     efficiency = phase_kind(phase) == "efficiency"
-    rows = [r for r in current.values() if r["success"] == efficiency]
     directory = root / "versions" / parent
     library = read(directory / "catalog.json")
     catalogue = {"programs": library["programs"], "skills": library["skills"], "symbols": source_index(directory)}
@@ -555,15 +579,35 @@ def review_all(root, batch, phase, parent, current, provider, workers=6, *, prev
         previous = root / "rounds" / batch / previous_stage / "reviewed.json"
         if previous.is_file():
             earlier = read(previous)
-    ordered = sorted(rows, key=lambda row: row.get("total_tokens", 0), reverse=True)
-
     def review(row):
-        context = provider.review_session() if isinstance(provider, AccountSol) else nullcontext(provider)
+        context = provider.conversation(review=True) if isinstance(provider, AccountSol) else nullcontext(provider)
         with context as reviewer:
             return review_one(root, batch, phase, row, reviewer, catalogue,
                               earlier.get(row["task_id"]), previous_stage=previous_stage,
                               catalogue_version=parent, prior_repairs=(prior_repairs or {}).get(row["task_id"], ()))
 
     with ThreadPoolExecutor(workers) as pool:
-        results = {r["task"]: r for r in pool.map(review, ordered)}
-    return {row["task_id"]: results[row["task_id"]] for row in rows}
+        jobs = {}
+
+        def enqueue(task, row):
+            if row["success"] == efficiency and task not in jobs:
+                jobs[task] = pool.submit(review, row)
+
+        def collect(current):
+            return {task: jobs[task].result() for task, row in current.items() if row["success"] == efficiency}
+
+        try:
+            yield enqueue, collect
+        except BaseException:
+            for job in jobs.values():
+                job.cancel()
+            raise
+
+
+def review_all(root, batch, phase, parent, current, provider, workers=REVIEW_WORKERS, *, previous_stage=None,
+               prior_repairs=None, prior_reviews=None):
+    with review_queue(root, batch, phase, parent, provider, workers, previous_stage=previous_stage,
+                      prior_repairs=prior_repairs, prior_reviews=prior_reviews) as (enqueue, collect):
+        for task in sorted(current, key=lambda t: -current[t].get("total_tokens", 0)):
+            enqueue(task, current[task])
+        return collect(current)

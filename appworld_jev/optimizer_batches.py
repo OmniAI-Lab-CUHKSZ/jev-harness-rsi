@@ -4,6 +4,7 @@ import json
 import random
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from pathlib import Path
 
 from active_version import DEFAULT_VERSION
@@ -100,7 +101,7 @@ class ServiceTrials:
                                            semantic_judge=self.semantic_judge), entry["max_num_seqs"])
         return endpoints
 
-    def dispatch(self, tasks, call):
+    def dispatch(self, tasks, call, *, on_result=None):
         pending = list(reversed(sorted(tasks)))
         results, active, busy = {}, {}, Counter()
         with ThreadPoolExecutor(max_workers=max(1, len(pending))) as pool:
@@ -118,18 +119,40 @@ class ServiceTrials:
                     key, task = active.pop(job)
                     busy[key] -= 1
                     results[task] = job.result()
+                    if on_result is not None:
+                        on_result(task, results[task])
         return {t: results[t] for t in sorted(results)}
 
-    def run(self, version, tasks, seed, out, references=None):
-        return self.dispatch(tasks, lambda lane, t: lane.run(version, [t], seed, out / t, references)[t])
+    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None, on_result=None):
+        def run_one(lane, task):
+            options = {"prefix_references": {task: prefix_references[task]}} if prefix_references and task in prefix_references else {}
+            return lane.run(version, [task], seed, out / task, references, **options)[task]
+
+        return self.dispatch(tasks, run_one, on_result=on_result)
 
     def retain(self, parent, version, rows, out):
-        results = self.dispatch(rows, lambda lane, t: lane.replay_retention(parent, version, {t: rows[t]}, out / t)[t])
-        if self.semantic_judge is None:
-            return results
-        from optimizer_sol_judge import finish_retention_judgments
+        def replay(lane, task):
+            return lane.replay_retention(parent, version, {task: rows[task]}, out / task)[task]
 
-        return finish_retention_judgments(results, self.semantic_judge, {t: out / t / t for t in results})
+        if self.semantic_judge is None:
+            return self.dispatch(rows, replay)
+        from optimizer_sol_judge import JUDGMENT_WORKERS, finish_retention_judgment
+
+        def judge(task, record):
+            folder = out / task / task
+            result = finish_retention_judgment(record, self.semantic_judge, folder)
+            save(folder / "local.json", result)
+            return result
+
+        with ThreadPoolExecutor(JUDGMENT_WORKERS) as pool:
+            pending = {}
+
+            def enqueue(task, record):
+                if record.get("pending_judgment"):
+                    pending[task] = pool.submit(judge, task, record)
+
+            results = self.dispatch(rows, replay, on_result=enqueue)
+            return {task: pending[task].result() if task in pending else record for task, record in results.items()}
 
     def probe(self, version, row, request):
         from optimizer_campaign import probe_prefix
@@ -164,7 +187,13 @@ def refresh(root, runner, before, decision, stage_dir):
                 sources[t] = "same_trace" if info["reuse"] else "verified_candidate_run"
         remaining = sorted(set(before) - set(rows))
         if remaining:
-            additional, impact = sampled_rows(root, runner, version, before, remaining, out / "remaining")
+            reruns = out / "remaining"
+            verification = stage_dir / accepted.get("verification_file", f"draft_{version.rsplit('_', 1)[1]}/verification.json")
+            proof = verification.parent / "protected_impact" / "impact.json"
+            if proof.is_file() and not (reruns / "impact.json").is_file():
+                earlier = read(proof)
+                save(reruns / "impact.json", {t: earlier[t] for t in remaining if t in earlier})
+            additional, impact = sampled_rows(root, runner, version, before, remaining, reruns)
             rows.update(additional)
             sources.update({t:("same_trace" if info["reuse"] else "fresh_run") for t,info in impact.items()})
     manifest = {"version": version, "counts": dict(Counter(sources.values())), "source": sources}
@@ -178,7 +207,7 @@ def train_batches(root, plan, runner, provider, through=None):
     from optimizer_campaign import paired_outcomes, run_phase, score, successes
     from optimizer_incoming import incoming_feedback
     from optimizer_repair_history import previous_repairs, record_review, repair_outcomes, repair_selection
-    from optimizer_review import review_all
+    from optimizer_review import REVIEW_WORKERS, review_all, review_queue
 
     version = "start"
     protected = read(root / "prior_successes.json") if (root / "prior_successes.json").is_file() else {}
@@ -191,19 +220,30 @@ def train_batches(root, plan, runner, provider, through=None):
         batch = f"b{i:02}"
         folder = root / "rounds" / batch
         initial_path = folder / "initial/rows.json"
-        if initial_path.is_file():
-            initial = read(initial_path)
-        else:
-            initial = runner.run(version, tasks, plan["execution_seed"], folder / "initial")
-            save(initial_path, initial)
-        if set(initial) != set(tasks) or any(r["version"] != version for r in initial.values()):
-            raise ValueError(f"Initial sampling for {batch} belongs to a different version or task list")
+        first_review = folder / "repair_1/reviewed.json"
+        workers = plan.get("review_workers", REVIEW_WORKERS)
+        pipeline = (review_queue(root, batch, "repair_1", version, provider, workers, prior_reviews=past_reviews)
+                    if isinstance(runner, ServiceTrials) and not first_review.is_file() else nullcontext((None, None)))
+        with pipeline as (enqueue, collect):
+            if initial_path.is_file():
+                initial = read(initial_path)
+            else:
+                options = {"on_result": enqueue} if enqueue else {}
+                initial = runner.run(version, tasks, plan["execution_seed"], folder / "initial", **options)
+                save(initial_path, initial)
+            if set(initial) != set(tasks) or any(r["version"] != version for r in initial.values()):
+                raise ValueError(f"Initial sampling for {batch} belongs to a different version or task list")
+            if enqueue:
+                for task, row in sorted(initial.items(), key=lambda item: -item[1].get("total_tokens", 0)):
+                    enqueue(task, row)
+            incoming = {}
+            if i > 1 and not (folder / "completed.json").is_file():
+                previous_batch = f"b{i-1:02}"
+                incoming = incoming_feedback(root, runner.archive, initial, [p for p in phases if p["batch"] == previous_batch],
+                                             folder / "initial")
+            if collect:
+                save(first_review, collect(initial))
         current, starting_version = initial, version
-        incoming = {}
-        if i > 1 and not (folder / "completed.json").is_file():
-            previous_batch = f"b{i-1:02}"
-            incoming = incoming_feedback(root, runner.archive, initial, [p for p in phases if p["batch"] == previous_batch],
-                                         folder / "initial")
         protected.update(successes(current))
         first_phase = len(phases)
         previous_repair = None
@@ -218,7 +258,7 @@ def train_batches(root, plan, runner, provider, through=None):
                 reviews = read(review_file)
             else:
                 previous_review = previous_efficiency if phase.startswith("efficiency") else previous_repair
-                reviews = review_all(root, batch, phase, version, current, provider, previous_stage=previous_review,
+                reviews = review_all(root, batch, phase, version, current, provider, workers, previous_stage=previous_review,
                                      prior_repairs=repairs, prior_reviews=past_reviews)
                 save(review_file, reviews)
             workflow = BatchWorkflow(root, phase, version, current, reviews, runner, repair_turns_left=repair_left,

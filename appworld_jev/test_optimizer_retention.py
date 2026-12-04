@@ -3,9 +3,11 @@ import tempfile
 import unittest
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from optimizer_retention import compare_case, cursor, previous_judgments, version_stream, version_worker
+from optimizer_replay import PrefixModel
 from optimizer_sol import save
 from optimizer_sol_judge import finish_retention_judgment
 from optimizer_tools import ARCHIVE, read
@@ -42,6 +44,24 @@ def worker_with_controller_state(pipe, directory, archive, returns, watch):
 
 
 class LocalRetentionTests(unittest.TestCase):
+    def test_prefix_reuse_stops_on_a_typed_receipt_difference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace.jsonl"
+            original = {"event": "native_observation", "value": {"id": 1}}
+            decision = {"event": "model", "operation": "decide", "request": {"question": "which?"},
+                        "response": {"index": 0, "input_tokens": 10, "output_tokens": 2, "readout_tokens": 1}}
+            trace.write_text("\n".join(map(json.dumps, [decision, original, decision])), encoding="utf8")
+            live = Mock()
+            live.request.return_value = {"index": 1}
+            replay = PrefixModel(live, trace)
+            replay.executor = SimpleNamespace(trace=SimpleNamespace(events=[]))
+            self.assertEqual(replay.request("decide", question="which?"), decision["response"])
+            replay.executor.trace.events.extend([decision, {**original, "value": {"id": True}}])
+            self.assertEqual(replay.request("decide", question="which?"), {"index": 1})
+            live.request.assert_called_once_with("decide", question="which?")
+            self.assertEqual(replay.summary(), {"reused_model_calls": 1, "live_model_calls": 1,
+                                                "reused_model_tokens": 13, "first_change": "changed native_observation at trace line 2"})
+
     def test_spawned_replay_loads_the_requested_versions_state(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

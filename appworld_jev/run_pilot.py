@@ -47,7 +47,9 @@ def main():
     p.add_argument("--node", default="node04")
     p.add_argument("--seed", type=int, default=20261119, help="task and generation seed for this run")
     p.add_argument("--version-dir", type=Path, help=f"online component source (new semantic runs use {DEFAULT_VERSION.name})")
-    p.add_argument("--replay-index", type=Path, help="training retention references, keyed by task id")
+    replay_args = p.add_mutually_exclusive_group()
+    replay_args.add_argument("--replay-index", type=Path, help="successful training retention references, keyed by task id")
+    replay_args.add_argument("--trial-replay-index", type=Path, help="scored training references for a draft or refresh")
     p.add_argument(
         "--ports", required=True, help="comma-separated live official service ports on the selected node"
     )
@@ -68,7 +70,8 @@ def main():
     from jev_harness.transport import Worker, WorkerError, WorkerUnavailable
     if args.version_dir:
         sys.path.insert(0, str(args.version_dir.resolve()))
-    references = load(args.replay_index) if args.replay_index else {}
+    replay_index = args.trial_replay_index or args.replay_index
+    references = load(replay_index) if replay_index else {}
     from optimizer_replay import ModelUsage, OfficialScore, PrefixModel
 
     arm.mkdir(parents=True, exist_ok=True)
@@ -160,7 +163,8 @@ def main():
                         old = load(reference / "result.json") if (reference / "result.json").is_file() else {}
                         expected = dict(settings)
                         expected["max_model_calls"] = expected.pop("max_calls")
-                        if (trace_file.is_file() and old.get("success") is True and old.get("task_id") == task
+                        eligible = type(old.get("success")) is bool if args.trial_replay_index else old.get("success") is True
+                        if (trace_file.is_file() and eligible and old.get("task_id") == task
                                 and old.get("seed") == args.seed and old.get("execution_settings") == expected
                                 and old.get("execution_model") == info["profile"]["model"]):
                             replay = PrefixModel(model, trace_file)

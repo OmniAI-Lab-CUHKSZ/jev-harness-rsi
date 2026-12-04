@@ -391,7 +391,10 @@ class CampaignTests(unittest.TestCase):
                   {"event": "program_run", "program": "count_rows", "output": "r2"},
                   {"event": "native_operation", "sources": {"r2": {}}}]
         (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf8")
-        rows = NativeTrials(self.root, self.root, "unused", "").run("start", [task], 8, out)
+        runner = NativeTrials(self.root, self.root, "unused", "")
+        rows = runner.run("start", [task], 8, out)
+        self.assertEqual(runner.run("start", [task], 8, out, prefix_references={task: {"folder": "other"}}), rows)
+        self.assertNotIn("trial_prefixes", read(out / "sample.json"))
         totals = score(rows)
         execution = totals["execution"]
         self.assertEqual(totals["online_tokens"], 35)
