@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from optimizer_retention import compare_case, previous_judgments, version_stream
+from optimizer_retention import compare_case, cursor, previous_judgments, version_stream, version_worker
 from optimizer_sol import save
 from optimizer_sol_judge import finish_retention_judgment
 from optimizer_tools import ARCHIVE, read
@@ -34,7 +34,34 @@ def action(value):
     return "native_operation", {"tool": "read", "arguments": [{"id": value}]}, None
 
 
+def worker_with_controller_state(pipe, directory, archive, returns, watch):
+    import state
+
+    assert not hasattr(state, "REPLAY_FIXTURE_VERSION")
+    version_worker(pipe, directory, archive, returns, watch)
+
+
 class LocalRetentionTests(unittest.TestCase):
+    def test_spawned_replay_loads_the_requested_versions_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "state.py").write_text("REPLAY_FIXTURE_VERSION = True\n", encoding="utf8")
+            (root / "semantic_harness.py").write_text(
+                "from state import REPLAY_FIXTURE_VERSION\n"
+                "class SemanticReceiptHarness:\n"
+                "    def __init__(self, *channels, **settings):\n"
+                "        self.done = REPLAY_FIXTURE_VERSION\n"
+                "    def run(self, *args, **kwargs):\n"
+                "        pass\n",
+                encoding="utf8",
+            )
+            save(root / "catalog.json", {"programs": {}, "skills": {}})
+            save(root / "returns.json", {})
+            with patch("optimizer_retention.version_worker", worker_with_controller_state):
+                with version_stream(root, ARCHIVE, root / "returns.json") as stream:
+                    with cursor(stream, ({"task_id": "demo"}, 7, {}, False)) as (result, _):
+                        self.assertEqual(result[:2], ("end", {"done": True}))
+
     def test_reordered_menu_and_alternative_are_checked_at_one_step(self):
         old = request(["one", "two"])
         new = request(["two", "one"])

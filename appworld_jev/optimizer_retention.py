@@ -33,6 +33,10 @@ class AtEvaluation(BaseException):
 
 
 def version_worker(pipe, directory, archive, returns, watch=None):
+    # Spawn imports the controller before entering this isolated worker. Its imports can
+    # leave online modules such as state in the cache, ahead of the selected version.
+    for source in directory.glob("*.py"):
+        sys.modules.pop(source.stem, None)
     sys.path[:0] = [str(directory), str(archive / "deployment/src")]
     from jev_harness import native_assembly, runtime
     from jev_harness.native_assembly import NativeAssembly
