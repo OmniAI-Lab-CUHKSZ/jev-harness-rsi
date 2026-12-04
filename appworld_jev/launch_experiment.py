@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-from optimizer_batches import STAGES, category_phases
+from optimizer_batches import STAGES
 from optimizer_sol import save
 from optimizer_tools import ARCHIVE, read
 
@@ -105,12 +105,12 @@ def progress(root, plan):
         return {**info, 'step': 'dev', 'dev_scored': counts}
     batch = root / 'rounds' / f'b{len(completed) + 1:02d}'
     initial = sum(1 for _ in (batch / 'initial').glob('*/semantic/*/result.json'))
-    repair_count = plan.get('repair_categories_per_stage', 1)
-    efficiency_count = plan.get('efficiency_categories_per_stage', 1)
-    names = [name for stage in STAGES for name in category_phases(
-        stage, efficiency_count if stage == 'efficiency' else repair_count
-    )]
-    phase = next((batch / name for name in reversed(names) if (batch / name).is_dir()), None)
+    phases = []
+    for path in batch.iterdir() if batch.is_dir() else ():
+        stage, separator, number = path.name.partition('_category_')
+        if path.is_dir() and stage in STAGES and (not separator or number.isdecimal()):
+            phases.append((STAGES.index(stage), int(number) if separator else 1, path))
+    phase = max(phases, key=lambda item: item[:2])[2] if phases else None
     return {**info, 'step': 'train', 'batch': batch.name, 'initial_scored': initial,
             'phase': phase.name if phase else None,
             'reviewed': sum(1 for _ in (phase / 'reviews').glob('*/review.json')) if phase else 0,

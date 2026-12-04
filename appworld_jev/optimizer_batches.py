@@ -383,7 +383,14 @@ def train_batches(root, plan, runner, provider, through=None):
             )
             slot_queue = list(slots or ())
             can_retry_slots = bool(slots and plan.get("category_turns"))
-            phase_count = max_categories if not can_retry_slots else limits["turns"] // 2 + max_categories
+            can_replace_repairs = not efficiency and "category_turns" in plan
+            accepted_repairs = 0
+            phase_count = max_categories
+            if can_retry_slots:
+                phase_count += limits["turns"] // 2
+            elif can_replace_repairs:
+                # A new selection and its draft need at least two shared turns.
+                phase_count = max(max_categories, limits["turns"] // 2)
             for number, phase in enumerate(category_phases(stage, phase_count), 1):
                 if slots and not slot_queue:
                     break
@@ -392,6 +399,8 @@ def train_batches(root, plan, runner, provider, through=None):
                     break
                 context = {"stage": stage, "category_number": number, "max_categories": max_categories,
                            "turns_remaining": remaining, "previous_categories": list(previous_categories)}
+                if can_replace_repairs:
+                    context["accepted_categories"] = accepted_repairs
                 context["merge_min_scenarios"] = plan.get("merge_min_scenarios")
                 available = min(remaining, plan.get("category_turns", remaining))
                 if slots:
@@ -416,10 +425,22 @@ def train_batches(root, plan, runner, provider, through=None):
                 if not focus:
                     break
                 accepted = decision["outcome"] == "accepted"
+                if can_replace_repairs and accepted:
+                    accepted_repairs += 1
+                    if accepted_repairs >= max_categories:
+                        break
                 if can_retry_slots and not accepted and phases[-1].get("untried_slot_opportunities"):
                     slot_queue.append(context["required_kind"])
-                if not slots and not accepted and len(focus["categories"]) <= 1:
-                    break
+                if not slots and not accepted:
+                    groups = focus["categories"]
+                    if len(groups) <= 1:
+                        break
+                    if can_replace_repairs:
+                        deferred = {frozenset(item["members"]) for item in previous_categories
+                                    if item["outcome"] == "deferred"}
+                        deferred.add(frozenset(focus["members"]))
+                        if all(frozenset(group["members"]) in deferred for group in groups):
+                            break
                 previous_categories.append({
                     **{k: focus[k] for k in ("focus", "evidence", "reuse", "members", "kind", "merge", "member_sites") if k in focus},
                     "outcome": "accepted" if accepted else "deferred",

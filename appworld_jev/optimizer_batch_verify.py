@@ -254,7 +254,9 @@ to stop repair for the batch. After selecting, skip only ends work on that categ
 
 
 SHARED_STAGE = """
-The stage can address up to stage_budget.max_categories categories within one shared turn budget. Work on
+The stage shares one turn budget. When stage_budget.accepted_categories is present, max_categories limits
+accepted repairs, and category_number counts attempts. A deferred attempt spends its turns, and the remaining
+turns can be used on a different category. Other stages use their assigned categories and slots. Work on
 one concrete mechanism in this attempt. Fixed error_family and failure_site are diagnostic evidence;
 group by a shared executable change and observable acceptance, even across apps. Keep unrelated causes
 separate. Use limits.turns for this category and stage_budget.turns_remaining for the stage.

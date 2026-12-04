@@ -1649,6 +1649,59 @@ class BatchTests(unittest.TestCase):
     @patch("optimizer_review.review_all", return_value={})
     @patch("optimizer_campaign.run_phase")
     @patch("optimizer_batches.refresh")
+    def test_third_attempt_at_its_cap_leaves_turns_for_a_fourth_repair(self, refreshed, phase, _):
+        plan = self.initialize()
+        tasks = plan["batches"][0][:5]
+        plan["batches"] = [tasks]
+        runner = Mock()
+        runner.run.side_effect = lambda version, tasks, seed, out: {t: row(t, version=version) for t in tasks}
+        attempts = dict(zip(("repair_1", "repair_1_category_2", "repair_1_category_3", "repair_1_category_4"),
+                            (5, 8, 10, 4)))
+        groups = [{"name": task, "members": [task + "/1"]} for task in tasks]
+        calls = []
+
+        def decide(root, batch, stage, parent, current, initial, history, protected, runner, provider,
+                   limits, earlier, *, workflow):
+            decision = dict(parent=parent, version=parent, outcome="unchanged", reason="no further repair",
+                            focus=None, components=[], confirmed={}, sol_usage={"calls": 0})
+            if stage in attempts:
+                budget = workflow.stage_budget
+                calls.append((stage, limits["turns"], budget["accepted_categories"]))
+                group = groups[budget["category_number"] - 1]
+                decision.update(focus={"focus": group["name"], "members": group["members"], "categories": groups},
+                                sol_usage={"calls": attempts[stage]})
+                if stage == "repair_1_category_3":
+                    decision["reason"] = "Sol turn allowance exhausted"
+                else:
+                    decision.update(outcome="accepted", reason="verified", version=f"{batch}_{stage}_1")
+                if stage == "repair_1_category_4":
+                    self.assertEqual(budget["turns_remaining"], 7)
+                    self.assertEqual(budget["previous_categories"][-1]["outcome"], "deferred")
+                    self.assertEqual(parent, "b01_repair_1_category_2_1")
+            return decision
+
+        refreshed.side_effect = lambda root, runner, current, decision, out: (current, {"counts": {}})
+        phase.side_effect = decide
+        train_batches(self.root, plan, runner, None)
+        self.assertEqual(calls, [("repair_1", 10, 0), ("repair_1_category_2", 10, 1),
+                                 ("repair_1_category_3", 10, 2), ("repair_1_category_4", 7, 2)])
+        self.assertNotIn("repair_1_category_5", [call.args[2] for call in phase.call_args_list])
+        self.assertEqual(read(self.root / "rounds/b01/repair_1_category_4/summary.json")["repair_turns_remaining"], 3)
+
+    def test_progress_reports_a_fourth_attempt_in_the_right_stage(self):
+        from launch_experiment import progress
+
+        batch = self.root / "rounds/b01"
+        save(batch / "repair_1_category_4/turn_01.json", {})
+        save(batch / "repair_1_category_3/turn_01.json", {})
+        plan = {"batches": [["example"]]}
+        self.assertEqual(progress(self.root, plan)["phase"], "repair_1_category_4")
+        save(batch / "repair_2/turn_01.json", {})
+        self.assertEqual(progress(self.root, plan)["phase"], "repair_2")
+
+    @patch("optimizer_review.review_all", return_value={})
+    @patch("optimizer_campaign.run_phase")
+    @patch("optimizer_batches.refresh")
     def test_pooled_repair_spends_saved_turns_on_later_categories(self, refreshed, phase, _):
         plan = self.initialize(pooled_repairs=True)
         plan["batches"] = [plan["batches"][0][:1]]
