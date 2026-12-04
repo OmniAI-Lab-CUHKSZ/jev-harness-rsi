@@ -4,6 +4,7 @@ import json
 import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from optimizer_local_checks import CHECK_INSTRUCTIONS
@@ -11,12 +12,60 @@ from optimizer_sol import ResponsesSol, budgeted_turn, phase_kind, save
 from optimizer_tools import compact_value, execution_highlights, official_check_summary, public_event, read, training_trace
 
 
+def review_reply(answer):
+    """Use a complete review object when stray trailing text adds no other JSON payload."""
+    answer = answer.strip()
+    try:
+        value, end = json.JSONDecoder().raw_decode(answer)
+    except json.JSONDecodeError:
+        return answer
+    if isinstance(value, dict) and value.get("action") in ("inspect", "review"):
+        if not any(character in "{}[]" for character in answer[end:]):
+            return answer[:end]
+    return answer
+
+
 class AccountSol:
     parameters = ResponsesSol.parameters
 
-    def __init__(self, root):
+    def __init__(self, root, *, continuing_review=False):
         self.root = root
+        self.continuing_review = continuing_review
+        self.session = self.thread = self.configuration = None
+        self.evidence_ids, self.site_lines = set(), set()
         os.environ.setdefault("JEV_SOL_PROVIDER", "openai_http")
+
+    @contextmanager
+    def review_session(self):
+        reviewer = AccountSol(self.root, continuing_review=True)
+        try:
+            yield reviewer
+        finally:
+            if reviewer.session is not None:
+                reviewer.session.close()
+
+    def review_input(self, data, *, first):
+        if first:
+            windows = [*data["opened_windows"], *data["evidence_so_far"]["excerpts"]]
+            self.evidence_ids.update(item["id"] for item in windows if "id" in item)
+            self.site_lines.update(data.get("focused_sites", {}))
+            return data
+
+        reopen = set(data.get("reopen_evidence", ()))
+        windows = []
+        for item in data["opened_windows"]:
+            evidence_id = item.get("id")
+            if evidence_id in self.evidence_ids and evidence_id not in reopen:
+                windows.append({"id": evidence_id, "already_open": True})
+            else:
+                windows.append(item)
+            if evidence_id is not None:
+                self.evidence_ids.add(evidence_id)
+        sites = {line: value for line, value in data.get("focused_sites", {}).items() if line not in self.site_lines}
+        self.site_lines.update(sites)
+        return {"turn": data["turn"], "opened_windows": windows, "focused_sites": sites,
+                "feedback": data["feedback"],
+                **({"previous_findings": data["previous_findings"]} if "previous_findings" in data else {})}
 
     def generate(self, request):
         from jev_harness.sol_account import SolAccount
@@ -26,14 +75,36 @@ class AccountSol:
         if data.get("review_task"):
             folder = folder / "reviews" / data["review_task"]
         folder = folder / f"turn_{data['turn']:02d}"
-        session = SolAccount(folder, folder)
+        first = self.session is None
+        session = SolAccount(folder, folder) if first else self.session
+        if self.continuing_review:
+            self.session = session
         try:
-            thread = session.start(folder, request["instructions"])
-            answer = session.turn(thread, request["input"], folder)
+            if first:
+                instructions = request["instructions"]
+                if self.continuing_review:
+                    instructions += (" This is a continuing review of the same trajectory. Subsequent messages "
+                                     "contain new evidence and feedback. Use earlier records for what you have "
+                                     "already established. already_open identifies the same window above. Request its "
+                                     "evidence ID to see its full contents again if needed. Cite the original trace lines.")
+                thread = session.start(folder, instructions)
+                if self.continuing_review:
+                    self.thread = thread
+                    self.configuration = read(folder / "model.json")
+            else:
+                thread = self.thread
+                save(folder / "model.json", self.configuration)
+            prompt = request["input"]
+            if self.continuing_review:
+                prompt = json.dumps(self.review_input(data, first=first), ensure_ascii=False, separators=(",", ":"))
+            answer = session.turn(thread, prompt, folder)
+            if self.continuing_review:
+                answer = review_reply(answer)
             usage = read(folder / "usage.json")
             return answer, usage.get("inputTokens"), usage.get("outputTokens")
         finally:
-            session.close()
+            if not self.continuing_review:
+                session.close()
 
 
 def trace_events(row):
@@ -364,7 +435,7 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
             context["previous_local_repairs"] = prior_repairs
     sites = {} if efficiency else review_sites(events)
     indexed = dict(events)
-    windows, opened, feedback = {}, [], ""
+    windows, opened, feedback, reopen = {}, [], "", []
     turn = 0
     instructions = EFFICIENCY_REVIEW if efficiency else REVIEW + REPAIR_CONTEXT + "\n\n" + CHECK_INSTRUCTIONS
     instructions += (" All windows requested together are returned in opened_windows. Use a next_read for "
@@ -372,16 +443,19 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     while True:
         turn += 1
         payload = {**context, "turn": turn, "opened_windows": opened,
-                   "evidence_so_far": remembered_evidence(windows, opened), "feedback": feedback}
+                   "evidence_so_far": remembered_evidence(windows, opened), "feedback": feedback,
+                   "reopen_evidence": reopen}
         if not efficiency:
             payload["focused_sites"] = dict(sites)
         msg = budgeted_turn(provider, out, turn, {"turns": turn}, instructions, payload)
+        reopen = []
         try:
             if msg.get("action") == "inspect":
                 requests = []
                 for window in msg["reads"]:
                     request = {k: window[k] for k in ("start", "lines", "offset") if k in window}
                     requests.append({"id": window["id"]} if "id" in window else {**request, "task": task})
+                reopen = [str(request["id"]) for request in requests if "id" in request]
                 opened = inspect_windows(requests, out / f"evidence_{turn:02d}.json", root, root,
                                          {"current": {task: row}}, windows)
                 feedback = ""
@@ -482,9 +556,14 @@ def review_all(root, batch, phase, parent, current, provider, workers=6, *, prev
         if previous.is_file():
             earlier = read(previous)
     ordered = sorted(rows, key=lambda row: row.get("total_tokens", 0), reverse=True)
+
+    def review(row):
+        context = provider.review_session() if isinstance(provider, AccountSol) else nullcontext(provider)
+        with context as reviewer:
+            return review_one(root, batch, phase, row, reviewer, catalogue,
+                              earlier.get(row["task_id"]), previous_stage=previous_stage,
+                              catalogue_version=parent, prior_repairs=(prior_repairs or {}).get(row["task_id"], ()))
+
     with ThreadPoolExecutor(workers) as pool:
-        results = {r["task"]: r for r in pool.map(
-            lambda row: review_one(root, batch, phase, row, provider, catalogue,
-                                   earlier.get(row["task_id"]), previous_stage=previous_stage,
-                                   catalogue_version=parent, prior_repairs=(prior_repairs or {}).get(row["task_id"], ())), ordered)}
+        results = {r["task"]: r for r in pool.map(review, ordered)}
     return {row["task_id"]: results[row["task_id"]] for row in rows}

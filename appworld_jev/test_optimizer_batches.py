@@ -10,7 +10,7 @@ from optimizer_batches import STAGES, ServiceTrials, initialize_batches, refresh
 from optimizer_batch_verify import BatchWorkflow, failed_trial_feedback, local_defect, sampled_rows
 from optimizer_campaign import CandidateError, NativeTrials, excerpt, inspect_windows, read, run_phase
 from optimizer_local_checks import evaluate_checks, normalize_checks, observed_failure
-from optimizer_review import anchors, declared_defaults, measured_span, review_all, review_one, trajectory
+from optimizer_review import AccountSol, anchors, declared_defaults, measured_span, review_all, review_one, review_reply, trajectory
 from optimizer_sol import phase_kind, save
 from optimizer_sol_judge import SolJudge
 from optimizer_tools import ARCHIVE, public_event
@@ -37,6 +37,28 @@ def span_events(cost, late_cost, endpoint="first"):
 
 
 class BatchTests(unittest.TestCase):
+    def test_continuing_review_sends_new_evidence_and_can_reopen_a_window(self):
+        reviewer = AccountSol(Path("unused"), continuing_review=True)
+        original = {"id": "E1", "excerpt": "original receipt"}
+        new = {"id": "E2", "excerpt": "observed effect"}
+        initial = {"turn": 1, "opened_windows": [original], "evidence_so_far": {"excerpts": []},
+                   "focused_sites": {"8": {"chosen": "read"}}, "feedback": ""}
+        self.assertEqual(reviewer.review_input(initial, first=True), initial)
+        followup = {**initial, "turn": 2, "opened_windows": [original, new],
+                    "focused_sites": {"8": {"chosen": "read"}, "15": {"chosen": "write"}}}
+        update = reviewer.review_input(followup, first=False)
+        self.assertEqual(update["opened_windows"], [{"id": "E1", "already_open": True}, new])
+        self.assertEqual(set(update["focused_sites"]), {"15"})
+        reopen = reviewer.review_input({**followup, "turn": 3, "reopen_evidence": ["E1"]}, first=False)
+        self.assertEqual(reopen["opened_windows"], [original, {"id": "E2", "already_open": True}])
+
+    def test_review_reply_accepts_complete_json_with_stray_text(self):
+        answer = '{"action":"inspect","reads":[{"start":19,"lines":2}]}'
+        self.assertEqual(review_reply(answer + "\u200a"), answer)
+        self.assertEqual(review_reply(answer + " extra"), answer)
+        competing = answer + ' {"action":"review","findings":[]}'
+        self.assertEqual(review_reply(competing), competing)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
