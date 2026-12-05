@@ -108,9 +108,10 @@ def impact_case(stream, row, functions, *, events=None):
         return result
 
 
-def impacts(root, archive, version, rows, out, *, previous=None):
+def impacts(root, archive, version, rows, out, *, previous=None, parent_impacts=None):
     file = out / "impact.json"
     decisions = read(file) if file.is_file() else {}
+
     def missing_replay(task):
         existing = decisions.get(task, {})
         parent = existing.get("first_parent_difference", existing)
@@ -118,7 +119,21 @@ def impacts(root, archive, version, rows, out, *, previous=None):
 
     todo = {t: r for t, r in rows.items() if t not in decisions or missing_replay(t)}
     previous = previous or {}
-    if todo:
+    parent_impacts = parent_impacts or {}
+    alternate_rows = {task: previous[task] for task, row in todo.items()
+                      if task in previous and "folder" in previous[task] and previous[task]["folder"] != row["folder"]
+                      and all(previous[task].get(key) == row[key] for key in ("task_id", "seed", "conditions"))}
+    replay = {}
+    for task, row in todo.items():
+        # A divergent preview still needs the usual comparison against any earlier completed draft.
+        proof = parent_impacts.get(task)
+        if proof is not None and (proof["reuse"] or task not in alternate_rows):
+            decisions[task] = proof
+        else:
+            replay[task] = row
+    if len(replay) < len(todo):
+        save(file, decisions)
+    if replay:
         if str(archive / "deployment/src") not in sys.path:
             sys.path.insert(0, str(archive / "deployment/src"))
         functions = read(archive / "offline/public_functions.json")
@@ -128,10 +143,11 @@ def impacts(root, archive, version, rows, out, *, previous=None):
             return proof.get("matched_model_calls", 0), proof.get("matched_model_tokens", 0)
 
         def compare(stream, task, row):
-            result = impact_case(stream, row, functions)
-            last = previous.get(task)
-            if not result["reuse"] and last and last["folder"] != row["folder"] and all(
-                    last[k] == row[k] for k in ("task_id", "seed", "conditions")):
+            result = parent_impacts.get(task)
+            if result is None:
+                result = impact_case(stream, row, functions)
+            last = alternate_rows.get(task)
+            if not result["reuse"] and last is not None:
                 alternate = impact_case(stream, last, functions)
                 if alternate["reuse"]:
                     result = {**alternate, "reference": "previous_draft", "recorded_version": last["version"],
@@ -145,5 +161,35 @@ def impacts(root, archive, version, rows, out, *, previous=None):
                 save(file, decisions)
             return result
 
-        replay_cases(root / "versions" / version, archive, root / "public_returns.json", todo, compare)
+        replay_cases(root / "versions" / version, archive, root / "public_returns.json", replay, compare)
     return {t: decisions[t] for t in rows}
+
+
+def preview_impact(root, archive, version, rows, out):
+    """Compare the draft with this batch's recorded paths without calling a model or scoring a world."""
+    available = {task: row for task, row in rows.items() if (Path(row["folder"]) / "trace.jsonl").is_file()}
+    report = {"tasks": len(rows), "unchanged": [], "diverged": [], "unverified": sorted(rows.keys() - available.keys()),
+              "examples": {}}
+    try:
+        proofs = impacts(root, archive, version, available, out) if available else {}
+    except (EOFError, OSError, RuntimeError, ValueError) as error:
+        file = out / "impact.json"
+        proofs = read(file) if file.is_file() else {}
+        report["unverified"].extend(sorted(available.keys() - proofs.keys()))
+        report["replay_error"] = str(error)
+    for task, proof in sorted(proofs.items()):
+        if proof["reuse"]:
+            report["unchanged"].append(task)
+        elif proof["reason"] in {"public recording lacks complete inputs", "recorded inference unavailable"}:
+            report["unverified"].append(task)
+        else:
+            report["diverged"].append(task)
+            if len(report["examples"]) < 4:
+                report["examples"][task] = proof
+    report["counts"] = {key: len(report[key]) for key in ("unchanged", "diverged", "unverified")}
+    return report
+
+
+def preview_proofs(draft):
+    file = draft / "preview_impact" / "impact.json"
+    return read(file) if file.is_file() else {}

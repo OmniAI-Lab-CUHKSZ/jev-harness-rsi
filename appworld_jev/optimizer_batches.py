@@ -13,7 +13,8 @@ from optimizer_tools import SPLIT, read
 
 
 PROTOCOL_NAME = "batch30"
-STAGES = ("repair_1", "repair_2", "efficiency")
+REPAIR_STAGES = ("repair_1", "repair_2", "repair_3")
+STAGES = (*REPAIR_STAGES, "efficiency")
 STAGE_TURNS = 30
 CATEGORY_TURNS = 10
 REPAIR_CATEGORIES_PER_STAGE = 3
@@ -54,9 +55,11 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
             if row["task_id"] not in tasks or not row["success"]:
                 raise ValueError("Prior references must be official successes in the project training pool")
         save(root / "prior_successes.json", past)
+    stages = (*REPAIR_STAGES[:2], "efficiency") if pooled_repairs else STAGES
+    turns = 25 if pooled_repairs else STAGE_TURNS
     plan = {"protocol": PROTOCOL_NAME, "model": MODEL, "effort": EFFORT,
          "shuffle_seed": seed, "execution_seed": 20261119, "batch_size": 30,
-         "start_source": str(source.resolve()), "limits": {s: {"turns": STAGE_TURNS} for s in STAGES},
+         "start_source": str(source.resolve()), "limits": {stage: {"turns": turns} for stage in stages},
          "batches": [tasks[i:i+30] for i in range(0, 180, 30)], "tail": [],
          "evaluation": {k: ids_for(split, k) for k in ("validation_normal", "test_normal", "test_challenge")}}
     if batch_count is not None:
@@ -68,7 +71,6 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
         plan["evaluation"] = {"validation_normal": [t for t in dev if t.rsplit("_", 1)[0] in sample]}
         plan["paired_incoming"] = True
     if pooled_repairs:
-        plan["limits"] = {stage: {"turns": 25} for stage in STAGES}
         plan["repair_turns"] = 50
     else:
         plan["category_turns"] = CATEGORY_TURNS
@@ -163,21 +165,32 @@ class ServiceTrials:
         return probe_prefix(self.root, self.archive, version, row, request)
 
 
-def refresh(root, runner, before, decision, stage_dir):
+def refresh(root, runner, before, decision, stage_dir, *, on_result=None):
     from optimizer_batch_verify import sampled_rows
+    from optimizer_campaign import pair_key
+    from optimizer_impact import preview_proofs
+
+    def announce(rows):
+        if on_result is not None:
+            for task, row in rows.items():
+                on_result(task, row)
 
     out = stage_dir / "after_patch"
     if (out / "manifest.json").is_file():
-        return read(out / "rows.json"), read(out / "manifest.json")
+        rows = read(out / "rows.json")
+        announce(rows)
+        return rows, read(out / "manifest.json")
     version = decision["version"]
     if version == decision["parent"]:
         rows = dict(before)
         sources = {t:"same_version" for t in before}
+        announce(rows)
     else:
         accepted = read(stage_dir / "accepted_patch.json")
-        tested = stage_dir / ("draft_" + version.rsplit("_", 1)[1]) / "targets"
-        rows = read(tested / "rows.json")
-        trial_impact = accepted["verification"]["impact"]
+        draft = stage_dir / ("draft_" + version.rsplit("_", 1)[1])
+        rows = read(draft / "targets" / "rows.json")
+        verification = accepted["verification"]
+        trial_impact = verification["impact"]
         sources = {}
         for t in rows:
             info = trial_impact[t]
@@ -185,6 +198,14 @@ def refresh(root, runner, before, decision, stage_dir):
                 sources[t] = "reused_draft_trial"
             else:
                 sources[t] = "same_trace" if info["reuse"] else "verified_candidate_run"
+        official = verification.get("official_protection", {})
+        if official:
+            for task in sorted(before.keys() - rows.keys()):
+                key = pair_key(before[task])
+                if official.get(key, {}).get("status") == "official_success":
+                    rows[task] = decision["confirmed"][key]
+                    sources[task] = "verified_candidate_run"
+        announce(rows)
         remaining = sorted(set(before) - set(rows))
         if remaining:
             reruns = out / "remaining"
@@ -193,7 +214,12 @@ def refresh(root, runner, before, decision, stage_dir):
             if proof.is_file() and not (reruns / "impact.json").is_file():
                 earlier = read(proof)
                 save(reruns / "impact.json", {t: earlier[t] for t in remaining if t in earlier})
-            additional, impact = sampled_rows(root, runner, version, before, remaining, reruns)
+            options = {}
+            if parent_impacts := preview_proofs(draft):
+                options["parent_impacts"] = parent_impacts
+            if on_result is not None:
+                options["on_result"] = lambda task, row, _: on_result(task, row)
+            additional, impact = sampled_rows(root, runner, version, before, remaining, reruns, **options)
             rows.update(additional)
             sources.update({t:("same_trace" if info["reuse"] else "fresh_run") for t,info in impact.items()})
     manifest = {"version": version, "counts": dict(Counter(sources.values())), "source": sources}
@@ -206,9 +232,11 @@ def train_batches(root, plan, runner, provider, through=None):
     from optimizer_batch_verify import BatchWorkflow
     from optimizer_campaign import paired_outcomes, run_phase, score, successes
     from optimizer_incoming import incoming_feedback
-    from optimizer_repair_history import previous_repairs, record_review, repair_outcomes, repair_selection
+    from optimizer_repair_history import carry_categories, previous_repairs, record_review, repair_outcomes, repair_selection
     from optimizer_review import REVIEW_WORKERS, review_all, review_queue
 
+    repair_stages = tuple(stage for stage in REPAIR_STAGES if stage in plan["limits"])
+    stages = (*repair_stages, "efficiency")
     version = "start"
     protected = read(root / "prior_successes.json") if (root / "prior_successes.json").is_file() else {}
     history = {r["task_id"]: r for r in protected.values()}
@@ -249,20 +277,27 @@ def train_batches(root, plan, runner, provider, through=None):
         previous_repair = None
         previous_efficiency = None
 
-        def run_stage(phase, limits, repair_left=None, *, stage_budget=None, components=()):
+        def run_stage(phase, limits, repair_left=None, *, stage_budget=None, next_review=None):
             nonlocal current, version, previous_repair, previous_efficiency
             stage_dir = folder / phase
             review_file = stage_dir / "reviewed.json"
-            repairs = previous_repairs(phases, batch) if phase.startswith("repair") else {}
+            is_repair = phase.startswith("repair")
+            previous_review = previous_repair if is_repair else previous_efficiency
+            repairs = previous_repairs(phases, batch) if is_repair else {}
             if review_file.is_file():
                 reviews = read(review_file)
             else:
-                previous_review = previous_efficiency if phase.startswith("efficiency") else previous_repair
                 reviews = review_all(root, batch, phase, version, current, provider, workers, previous_stage=previous_review,
                                      prior_repairs=repairs, prior_reviews=past_reviews)
                 save(review_file, reviews)
             workflow = BatchWorkflow(root, phase, version, current, reviews, runner, repair_turns_left=repair_left,
-                                     stage_budget=stage_budget, components_used=components)
+                                     stage_budget=stage_budget)
+            if previous_review is not None:
+                previous = folder / previous_review
+                selection = previous / "categories.json"
+                if selection.is_file():
+                    workflow.carried_categories = carry_categories(read(previous / "reviewed.json"),
+                                                                   read(selection)["categories"], reviews)
             if not workflow.efficiency:
                 workflow.incoming_feedback = incoming
                 workflow.repair_history = past_reviews
@@ -274,16 +309,43 @@ def train_batches(root, plan, runner, provider, through=None):
                                  provider, limits, phases, workflow=workflow)
             version = decision["version"]
             before = current
-            current, reuse = refresh(root, runner, before, decision, stage_dir)
+            focus = decision.get("focus") or {}
+            patch_file = stage_dir / "accepted_patch.json"
+            accepted = read(patch_file) if decision["outcome"] == "accepted" and patch_file.is_file() else {}
+            trial = f"{batch}/{phase}/{accepted['verification_file']}" if accepted.get("verification_file") else None
+            records = {task: record_review(batch, phase, task, before[task], review)
+                       for task, review in reviews.items()} if is_repair else {}
+            outcomes = None
+            upcoming = next_review(decision) if next_review and accepted and isinstance(runner, ServiceTrials) else None
+            upcoming_file = folder / upcoming / "reviewed.json" if upcoming else None
+            if upcoming_file and not upcoming_file.is_file() and not (stage_dir / "after_patch/manifest.json").is_file():
+                upcoming_repair = upcoming.startswith("repair")
+                prior_stage = phase if is_repair == upcoming_repair else previous_efficiency
+                next_repairs = {}
+                if upcoming_repair:
+                    draft = stage_dir / ("draft_" + version.rsplit("_", 1)[1])
+                    scored = read(draft / "targets" / "rows.json")
+                    outcomes = repair_outcomes(decision, accepted["verification"], scored, workflow.findings, trial=trial)
+                    next_repairs = previous_repairs([*phases, {
+                        "batch": batch, "phase": phase, "targets": focus["targets"], "focus": focus["focus"],
+                        "outcome": decision["outcome"], "version": version, "repair_outcomes": outcomes}], batch)
+                with review_queue(root, batch, upcoming, version, provider, workers, previous_stage=prior_stage,
+                                  prior_repairs=next_repairs, prior_reviews={**past_reviews, **records}) as (enqueue, collect):
+                    current, reuse = refresh(root, runner, before, decision, stage_dir, on_result=enqueue)
+                    if reviewed := collect(current):
+                        save(upcoming_file, reviewed)
+            else:
+                current, reuse = refresh(root, runner, before, decision, stage_dir)
             protected.update(decision["confirmed"])
             protected.update(successes(current))
             history.update(before)
             history.update(current)
-            focus = decision.get("focus") or {}
             summary = {"batch": batch, "phase": phase, "parent": decision["parent"], "version": version,
                        "outcome": decision["outcome"], "reason": decision["reason"], "focus": focus.get("focus"),
                        "targets": focus.get("targets", []), "reviewed": len(reviews),
                        "reviews_reused": sum("reused_from_stage" in r for r in reviews.values()),
+                       "recording_evidence_reused": sum("reused_recording_evidence" in r for r in reviews.values()),
+                       "opportunities_reused": sum(r.get("reused_opportunities", 0) for r in reviews.values()),
                        "findings": len(workflow.findings), "categories": len(focus.get("categories", [])),
                        "review_usage": {k:sum(r[k] for r in reviews.values()) for k in
                                         ("calls_outside_budget", "input_tokens", "output_tokens")},
@@ -292,19 +354,15 @@ def train_batches(root, plan, runner, provider, through=None):
             summary["trial_records"] = list(dict.fromkeys(f"{batch}/{phase}/{trial['verification_file']}"
                 for trial in decision.get("draft_history", ()) if trial.get("verification_file") and trial.get("reason") != "verified"))
             summary["trial_records"].extend(decision.get("failed_preparations", ()))
-            accepted = {}
-            patch_file = stage_dir / "accepted_patch.json"
-            if decision["outcome"] == "accepted" and patch_file.is_file():
-                accepted = read(patch_file)
-                if accepted.get("verification_file"):
-                    summary["accepted_trial"] = f"{batch}/{phase}/{accepted['verification_file']}"
+            if accepted:
+                if trial:
+                    summary["accepted_trial"] = trial
                 summary["components"] = sorted({component for change in accepted.get("changes", [])
                                                 for component in change["proposal"]["components"]})
             if not workflow.efficiency:
-                summary["repair_outcomes"] = repair_outcomes(decision, accepted.get("verification", {}), current,
-                                                            workflow.findings, trial=summary.get("accepted_trial"))
-                for task, review in reviews.items():
-                    record = record_review(batch, phase, task, before[task], review)
+                summary["repair_outcomes"] = (outcomes if outcomes is not None else repair_outcomes(
+                    decision, accepted.get("verification", {}), current, workflow.findings, trial=trial))
+                for task, record in records.items():
                     selected = task in summary["targets"]
                     record.update(selection=summary["outcome"] if selected else
                                   workflow.repair_selection["current_failures"][task]["selection"],
@@ -376,8 +434,7 @@ def train_batches(root, plan, runner, provider, through=None):
                     slots = EFFICIENCY_SLOTS
                     save(marker, slots)
             previous_categories = []
-            components = ()
-            later_stages = STAGES[STAGES.index(stage) + 1:]
+            later_stages = stages[stages.index(stage) + 1:]
             advanced = (folder / "completed.json").is_file() or any(
                 (folder / later).is_dir() for later in later_stages
             )
@@ -391,7 +448,8 @@ def train_batches(root, plan, runner, provider, through=None):
             elif can_replace_repairs:
                 # A new selection and its draft need at least two shared turns.
                 phase_count = max(max_categories, limits["turns"] // 2)
-            for number, phase in enumerate(category_phases(stage, phase_count), 1):
+            names = category_phases(stage, phase_count)
+            for number, phase in enumerate(names, 1):
                 if slots and not slot_queue:
                     break
                 # A later stage is already using the recorded parent version.
@@ -409,8 +467,19 @@ def train_batches(root, plan, runner, provider, through=None):
                     reserved = 2 * max(0, len(slots) - number)
                     available = min(available, max(0, remaining - reserved))
                 context["category_turns"] = available
+
+                def after_patch(decision):
+                    another_category = number < phase_count and remaining - decision["sol_usage"]["calls"] >= 2
+                    if slots:
+                        another_category = another_category and bool(slot_queue)
+                    elif can_replace_repairs:
+                        another_category = another_category and accepted_repairs + 1 < max_categories
+                    if another_category and (not advanced or (folder / names[number] / "decision.json").is_file()):
+                        return names[number]
+                    return later_stages[0] if later_stages else None
+
                 decision = run_stage(phase, {**limits, "turns": available},
-                                     stage_budget=context, components=components)
+                                     stage_budget=context, next_review=after_patch)
                 remaining -= decision["sol_usage"]["calls"]
                 focus = decision["focus"]
                 # Another category needs a selection and a draft turn.
@@ -447,13 +516,12 @@ def train_batches(root, plan, runner, provider, through=None):
                 })
                 if "whole_task_online_tokens" in phases[-1]:
                     previous_categories[-1]["whole_task_online_tokens"] = phases[-1]["whole_task_online_tokens"]
-                components = decision["components"]
 
         if (repair_categories := plan.get("repair_categories_per_stage")) is not None:
-            for stage in STAGES[:2]:
+            for stage in repair_stages:
                 run_shared_stage(stage, repair_categories)
         elif (remaining := plan.get("repair_turns")) is None:
-            for phase in STAGES[:2]:
+            for phase in repair_stages:
                 run_stage(phase, plan["limits"][phase])
         else:
             category = 1

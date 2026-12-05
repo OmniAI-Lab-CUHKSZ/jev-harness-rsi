@@ -8,8 +8,8 @@ from pathlib import Path
 
 from optimizer_campaign import VARIANT_PROBES, check_pairs, pair_key, retain_successes, successes, token_sum
 from optimizer_efficiency import consolidation_evidence, measure_finding
-from optimizer_evidence import CONTROL_EVENTS, ExecutionEvidence, base_ref, program_refs
-from optimizer_impact import impacts
+from optimizer_evidence import CONTROL_EVENTS, ExecutionEvidence, base_ref, no_official_call, program_refs
+from optimizer_impact import impacts, preview_proofs
 from optimizer_local_checks import CHECK_INSTRUCTIONS, evaluate_checks, normalize_checks, observed_failure
 from optimizer_receipt_checks import same_projection_from_another_program
 from optimizer_review import anchors, decision_site, declared_defaults, site_evidence, trace_events, trajectory
@@ -47,6 +47,7 @@ def failed_trial_feedback(evidence, trial, sources, previous=None):
         task = key.split("/", 1)[0]
         actual = verdict.get("matching_executed_call", {})
         lines = [actual.get("line"), actual.get("receipt_line"), verdict.get("witness_line"),
+                 verdict.get("judge", {}).get("invalid_candidate_line"),
                  *verdict.get("candidate_lines", ())]
         if task in sources.get("draft", {}):
             item["candidate_records"] = [{**access["traces"]["draft"][task], "start": n, "lines": 1}
@@ -61,11 +62,13 @@ def failed_trial_feedback(evidence, trial, sources, previous=None):
             value = evidence["protected_results"][key]
             access.setdefault("protected_findings", {})[key] = {
                 "status": value.get("status"), "first_change": value.get("first_change"),
+                **{k: value[k] for k in ("reason", "next_action") if k in value},
                 "read": {**request, "section": "protected_results", "entry": key}}
     result = dict(evidence)
     if len(json.dumps(result, ensure_ascii=False)) > 80000:
         # Keep the status of every item in the first response even for large batch receipts.
-        sections = ("finding_verdicts", "target_results", "impact", "protected_results", "local_feedback")
+        sections = ("finding_verdicts", "target_results", "impact", "protected_results", "local_feedback",
+                    "official_protection")
         entries = sum(len(result.get(k, ())) for k in sections)
         width = min(10000, max(400, 62000 // max(1, entries)))
 
@@ -103,20 +106,49 @@ def failed_trial_feedback(evidence, trial, sources, previous=None):
 INSTRUCTIONS = """You optimize the five editable components of a real AppWorld Jev harness. All per-task
 reviews of the current failed (repair) or successful (efficiency) traces were completed before this budget.
 Follow the interaction budget in limits.turns starting with grouping and selection. Return one JSON object each turn.
-First group ALL reviewed finding IDs and select ONE category. In repair, use 1–6 causal categories.
-A task can have multiple findings.
+First propose categories and select ONE. In repair, propose 1–6 candidates for a coherent repair.
+Keep other findings in the review for later selection. A task can have multiple findings.
 Use {"action":"select","categories":[{"name":"mechanism","members":["TASK/1","TASK2/2"]}],
 "selected":"mechanism","reason":"why this category","reuse":"shared operation, runtime bindings, boundary"}.
-Each finding ID belongs to one group. Multiple findings from one task may belong to different groups. Group by
-mechanism across apps when supported. Prefer broad coverage when the mechanism is coherent and testable. Every
-member of your chosen group must be addressed; the trial automatically uses all its tasks. Do not partition by
-individual ID to improve admission. The controller supplies your selected training excerpts after selection.
+A finding ID can appear in at most one proposed group. Group by a shared change across apps when supported.
+Use a short group note to connect the common fault, possible components and shared local success condition.
+Apply the efficiency grouping instructions when reviewing successful paths. Every member of your chosen
+group must be addressed; the trial automatically uses all its tasks. Prefer broad coverage when the same
+change and check apply. The controller supplies your selected training excerpts after selection.
+When carried_categories is present, the listed memberships are from identical reviewed evidence. Read any
+full finding with {"index":"findings","finding":"TASK/1"}. To retain those memberships, set
+"reuse_categories":true and supply only new assignments or reassignments in categories. A supplied
+assignment takes precedence over an earlier membership. You can still provide a complete new grouping.
 Use the reviewed batch to find the decision that would still make sense with different object names or fields.
 Explain what the live receipt establishes, what Jev must choose, and which later action consumes that choice.
-If the correct option was offered, consider the question and its competing options before adding a new program.
-If the required delivery or outstanding objects were lost before the menu, consider the work state first.
-When drafting, identify which facts trigger the change and where the tool, fields and objects are bound
-at runtime. Describe the narrower scope if the available evidence only justifies an endpoint-specific repair.
+In repair, compare the earliest faulty step with its actual inputs and downstream effect. Choose the
+component whose change can correct the demonstrated cause. The review's failure_site is a starting point.
+- If an established fact, outstanding effect, or rejection is missing from the next actual Jev input,
+  repair state or writeback. A fact that was never obtained calls for an evidence-gathering step.
+- If the needed operation lacks an implementation over the observed inputs, repair or compose programs.
+  If it is already executable, check how it reaches Jev and binds its inputs.
+- If the appropriate action is missing, buried, mislabeled or lacks a feasible binding, repair question
+  or candidate construction. Check actual visibility, field types, sources and displayed effects.
+- If the needed facts and a feasible option are visible, distinguish an unclear question or option from
+  a judgment error on a clear ballot. A question or menu change can clarify the decision. A scoped skill
+  can supply a transferable judgment rule, triggered by the observed decision stage and context.
+- If a correctly selected action is translated, dispatched, or handled incorrectly, repair execution
+  or handoff. Check the actual arguments and response to locate the change.
+Use reuse to connect the proposed component to the observed fault. Use prediction to state the public
+behavior that should change and why each additional component is needed for the same repair. The
+component limit is an allowance. Compare plausible repairs by scope, reuse and executable evidence.
+For a scoped catalogue skill, use the actual stage and a nonempty list of supported signals matched by skill_for.
+Confirm it reaches the cited Jev input and test the actual choice. For a shared skill, use the preview
+to check for changes to earlier or unrelated decisions.
+For a state intervention, check the needed fact in the recorded next Jev input and its intended use.
+For edits reading stored trace events, check their original fields. The public API view combines
+app and api as tool and takes result from the nested response. The stored event keeps app, api and response.
+The generate result from _model carries the generated text in its text field.
+Bind tools, fields and objects at runtime and explain any scope supported only for a particular endpoint.
+Use a preview before trialing edits that can change decision inputs, bindings or execution beyond the selected
+tasks. batch_impact shows recorded paths affected and the first divergence. For a binding-specific fix,
+consider keeping the earlier tool choice unchanged and offering the alternatives when binding its arguments.
+Use this offline comparison as scope evidence. Official trials and protection still establish the outcome.
 One task can establish a useful local repair. Use current and earlier training evidence to describe its reach.
 Use repair_selection to compare unselected tasks, deferred attempts and remaining requirements on locally
 repaired tasks. Consider an unselected recurring delivery and the next blocker on a partially repaired path.
@@ -134,9 +166,6 @@ Where the reviews support it, include comparison_findings (current finding IDs o
 or comparison_cases (case addresses from earlier training). Name a case with a different binding and a case
 that should keep its existing behavior. Their evidence stays available while drafting. These are comparisons;
 only members of the selected cause are required to pass the local correction.
-Choose the component at the earliest evidenced cause. State can retain an unfinished delivery, a short skill
-or a narrower question can distinguish offered alternatives, a program can compute over runtime inputs,
-and binding or execution can repair a selected action that ran incorrectly. Consider each only if supported.
 For related operations with different wording or fields, consider offering one compact relation choice
 from the available typed inputs. Jev can choose the operation, direction and roles, then the program
 can compute the result. Keep a valid alternative for the opposite intent. If an exact word, endpoint or
@@ -179,6 +208,8 @@ abstracting or composing existing components; explain what is missing when addin
 between the same public effects on both runs, and each targeted successful task must still pass officially.
 After checking the selected findings, check other successes at the first divergent step. The controller supplies detailed verification
 per finding, plus source lines, actual writes, token costs, confirmed regressions, and unresolved judgments.
+If both versions stop unfinished before a difference, the controller tries that old task with official scoring.
+Use the recorded outcome to revise or defer. Rechecking a local finding does not repeat completed old-task trials.
 Use the outstanding findings and their cited evidence to revise. Attach supporting reads to your select, draft
 or preview when possible. Keep a tested generic mechanism small; bind fields, objects and tools from public
 schemas/receipts. Never use task IDs, evaluator internals, expected answers, historical paths or gold data in edits.
@@ -204,8 +235,10 @@ draft: {"action":"draft","components":["candidates"],"edits":[{"resource":"choic
 text","new":"replacement"}],"prediction":"observable effect"}.
 Use {"base":"draft"} to revise the latest materialized draft, otherwise edits refer to the phase parent.
 Use preview with the same fields for a local test followed by {"action":"verify"}. Both draft and preview may
-include up to two "probes" on opened training prefixes. At most three of state, programs, candidates, skills and
-executor in one phase. Use short, scoped skill rules. Read the code with the first selection and test early.
+include up to two "probes" on opened training prefixes. Each resulting draft can change at most three of
+state, programs, candidates, skills and executor relative to the category parent. Describe the resulting
+patch's components. Previous categories and discarded draft edits carry no component allowance forward.
+Use short, scoped skill rules. Read the code with the first selection and test early.
 Use {"action":"skip","reason":"..."} only when there is no supported improvement worth testing. Never claim
 that verification passed based on a prediction. An untested pending preview is verified at budget expiration.
 
@@ -275,17 +308,18 @@ whole_task_from_recording is unknown on a side whose full run did not replay. Re
 {"index":"incoming","version":"VERSION","task":"TASK"} and inspect the cited lines with origin "initial".
 An unchanged path or ambiguous replay
 does not establish generalization or failure. Local adoption still tests only the selected defect.
-In efficiency use the prescribed slot kind when given. The three-component allowance is cumulative across the stage.
-Components already used in this stage are listed in components_used. If no supported improvement is
+In efficiency use the prescribed slot kind when given. components_used describes the latest materialized
+draft relative to the category parent. If no supported improvement is
 worth attempting within the remaining turns, return {"action":"skip","reason":"why"}.
 """
 
 
-def sampled_rows(root, runner, version, current, tasks, out, *, previous=None, on_result=None):
+def sampled_rows(root, runner, version, current, tasks, out, *, previous=None, on_result=None, parent_impacts=None):
     from optimizer_batches import ServiceTrials
 
     subset = {t: current[t] for t in tasks}
-    impact = impacts(root, runner.archive, version, subset, out, previous=previous)
+    options = {"parent_impacts": parent_impacts} if parent_impacts else {}
+    impact = impacts(root, runner.archive, version, subset, out, previous=previous, **options)
     changed = [t for t in subset if not impact[t]["reuse"]]
     rows = {t: previous[t] if impact[t].get("reference") == "previous_draft" else r
             for t, r in subset.items() if impact[t]["reuse"]}
@@ -361,15 +395,18 @@ def evidence_at(index, timeline, lines, words, budget):
     return dict(sorted(facts.items()))
 
 
-def check_excerpts(index, checks):
+def check_evidence_lines(checks):
     lines = []
     for check in checks:
         lines.extend(check[k] for k in ("operation_line", "call_line", "receipt_line") if k in check)
         lines.extend(ref["line"] for k in ("inputs", "outputs", "problems") for ref in check.get(k, ()))
         if boundary := check.get("before_tool"):
             lines.append(boundary["line"])
-    lines = list(dict.fromkeys(line for line in lines if type(line) is int))
-    return evidence_at(index, (), lines, set(), 4300)
+    return list(dict.fromkeys(line for line in lines if type(line) is int))
+
+
+def check_excerpts(index, checks):
+    return evidence_at(index, (), check_evidence_lines(checks), set(), 4300)
 
 
 def matching_projection(specs, observed, evidence, defaults, official, replay):
@@ -418,7 +455,7 @@ def matching_projection(specs, observed, evidence, defaults, official, replay):
 
 def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, parent_row=None,
                  mechanism=None, events=(), checks=(), parent_evidence=None, candidate_evidence=None,
-                 semantic_judge=None, replay=None, criteria=None, candidate_lines=()):
+                 semantic_judge=None, replay=None, criteria=None, candidate_lines=(), check_context=None):
     file = out / ("sol_judgment.json" if semantic_judge is not None else "judgment.json")
     if file.is_file():
         return read(file)
@@ -433,26 +470,34 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
                     and any(old.events[n]["event"] in CONTROL_EVENTS or
                             old.events[n]["event"] == "model" and old.events[n].get("operation") == "decide"
                             for n in old_sites))
+    failure_site = finding.get("failure_site")
+    state_finding = failure_site in {"work_state", "writeback"}
+    candidate_finding = failure_site in {"candidate_generation", "candidate_presentation"}
     signatures = {signature for n in old_sites if (signature := old.signature(n))}
-    witness_events = receipt_events | CONTROL_EVENTS if control_site else receipt_events
+    witness_events = receipt_events | (CONTROL_EVENTS if control_site else set())
+    if failure_site == "jev_choice":
+        # A review window can include the later consequences of a wrong vote.
+        witness_events.add("jev_choice")
     outcomes = [r for r in new_timeline if r[1] in witness_events | {"work_state", "execution_error", "summary"}]
     def relevance(r):
         terms = set(re.findall(r"[a-z0-9_]{3,}", json.dumps(r[2], ensure_ascii=False).lower()))
         return len(words & terms), r[1] in {"native_effect", "native_observation", "program_run"}
-    checked_sites = {new.site(ref["line"]) for check in checks for side in ("inputs", "outputs")
-                     for ref in check.get(side, [])}
-    checked_sites.update(new.site(check["operation_line"]) for check in checks if "operation_line" in check)
+    checked_lines = check_evidence_lines(checks)
+    checked_sites = {new.site(line) for line in checked_lines}
     ranked = sorted(outcomes, key=lambda r: (new.site(r[0]) in checked_sites,
                                             new.signature(r[0]) in signatures, relevance(r)), reverse=True)
     ranked_sites = list(dict.fromkeys(new.site(r[0]) for r in ranked))
     actual_call = new.matching_call(replay.get("next_checkpoint", {})) if replay else None
-    priority = ([actual_call] if actual_call is not None else []) + list(candidate_lines)
+    priority = [actual_call] if actual_call is not None else []
+    priority.extend(candidate_lines)
+    priority.extend(checked_lines)
     facts = evidence_at(new, new_timeline, [*priority, *ranked_sites[:6], *(r[0] for r in outcomes[-2:])], words, 13500)
-    old_facts = evidence_at(old, old_timeline, sorted(old_sites, key=lambda n: old.signature(n) is not None,
-                                                     reverse=True)[:8], words, 4500)
+    parent_check_lines = check_evidence_lines((check_context or {}).get("parent_checks", ()))
+    parent_lines = sorted(old_sites, key=lambda n: old.signature(n) is not None, reverse=True)[:8]
+    old_facts = evidence_at(old, old_timeline, [*parent_lines, *parent_check_lines], words, 4500)
     options = ["The selected defect is still present or the alternative has the same problem.",
                "No sufficient positive evidence, including when the required point was never reached."]
-    options += [f"Corrected: the observed operation and receipts at candidate line {line} demonstrate the specified result."
+    options += [f"Corrected: the observed evidence at candidate line {line} demonstrates the specified result."
                 for line in facts]
     evidence = {"instruction": row["instruction"], "old_defect": finding["cause"],
                 "positive_evidence_required": finding["expected"], "old_lines": before,
@@ -466,6 +511,8 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
         evidence["selected_mechanism"] = mechanism
     if checks:
         evidence["mechanical_checks"] = checks
+    if check_context:
+        evidence["mechanical_check_context"] = check_context
     replay_step = None
     if replay:
         at_fault = finding["start"] <= replay["parent_line"] <= finding["end"]
@@ -492,6 +539,25 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
                "equivalent prevention, use the executed replacement at the cited checkpoint and its linked receipts. "
                "If a bad first attempt caused the defect, a successful retry alone does not correct that attempt.",
                "state": json.dumps(evidence, ensure_ascii=False)}
+    if state_finding:
+        request["skill"] += (" For facts the harness needed to pass to Jev, cite the recorded candidate decision "
+                             "request containing those facts. Use executed calls and receipts for claimed effects.")
+    if candidate_finding:
+        request["skill"] += (" For candidate presentation, cite the recorded ballot. For a required binding, "
+                             "cite the recorded operation with the bound arguments and a linked actual call. "
+                             "A binding can be correct even when an independent API error prevents the full write. "
+                             "Use completed receipts or effects for any required execution outcome.")
+    if failure_site == "jev_choice":
+        request["skill"] += (" If the requirement is the decision itself, cite the recorded Jev choice at that "
+                             "checkpoint. A choice does not establish a resulting API effect.")
+    if check_context and check_context.get("parent_check_error"):
+        request["skill"] += (" These checks did not establish the cited parent defect. Use their candidate "
+                             "observations to locate proof and judge the original criterion directly.")
+    elif any(check.get("passed") is False for check in checks):
+        request["skill"] += (" Review the program's negative result against the recorded operation, scope and "
+                             "criterion. Uphold a verified contradiction for the required behavior. If an allowed "
+                             "equivalent route or an incorrectly addressed check explains the disagreement, "
+                             "cite the observed proof of the selected correction and explain the difference.")
     result_evidence = json.loads(request["state"])
     if semantic_judge is not None:
         from optimizer_sol_judge import TRACE_READS, trace_reader
@@ -504,19 +570,37 @@ def local_defect(finding, row, old_timeline, new_timeline, runner, out, *, paren
                 steps = replay["candidate_steps"] if replay and at_fault and control_site else ()
                 if type(replay_step) is int and 1 <= replay_step <= len(steps) and steps[replay_step - 1]["event"] in CONTROL_EVENTS:
                     return decision
-                return {**decision, "invalid_witness": replay_step, "index": 1}
+                return {**decision, "invalid_witness": replay_step, "index": 1,
+                        "witness_problem": "This is not an observed replayed control step at the reviewed site."}
             ref = decision.get("witness_ref")
             witness = new.by_ref.get(ref, (None, None))[0] if isinstance(ref, str) else decision.get("witness_line")
             if type(witness) is int and (receipt_line := new.receipt_witness(witness)) is not None:
                 decision = {**decision, "witness_operation_line": witness}
                 witness = receipt_line
             event = new.events.get(witness, {}) if type(witness) is int else {}
-            if (event.get("node") != "session" and event.get("event") in witness_events
-                    and not new.cites_unexecuted_call(witness)):
+            kind = event.get("event")
+            ballot = (kind == "model" and event.get("operation") == "decide"
+                      and type(event.get("response", {}).get("index")) is int)
+            supplied = event.get("request", {})
+            input_witness = ballot and ((state_finding and supplied.get("state"))
+                                        or (candidate_finding and supplied.get("options")))
+            binding_witness = (candidate_finding and kind == "native_operation"
+                               and any(not no_official_call(call)
+                                       for _, call in new.api_sites.get(witness, {}).get("calls", ())))
+            unexecuted_call = bool(event) and new.cites_unexecuted_call(witness)
+            if (event.get("node") != "session" and not unexecuted_call
+                    and (kind in witness_events or input_witness or binding_witness)):
                 return {**decision, "witness_line": witness}
-            return {**decision, "invalid_witness": ref or witness, "index": 1}
+            if not event:
+                problem = "The reference does not identify a recorded event in the candidate trace."
+            elif unexecuted_call:
+                problem = "This candidate line does not record an actual API call or effect."
+            else:
+                problem = f"The recorded candidate event {kind} does not support this kind of finding."
+            return {**decision, "invalid_witness": ref or witness, "index": 1,
+                    "invalid_candidate_line": witness if event else None, "witness_problem": problem}
 
-        options = options[:2] + ["Corrected. Identify an observed candidate operation or receipt proving the local result."]
+        options = options[:2] + ["Corrected. Cite the observed candidate evidence proving the local result."]
         decision = semantic_judge.judge({**request, "options": options}, out, unknown=1, validate=validate_witness,
                                         lookup=trace_reader(old, new), read_help=TRACE_READS)
         decision = validate_witness(decision)
@@ -543,7 +627,7 @@ class BatchWorkflow:
     instructions = INSTRUCTIONS
 
     def __init__(self, root, phase, parent, current, reviews, runner, *, repair_turns_left=None,
-                 stage_budget=None, components_used=()):
+                 stage_budget=None):
         self.root, self.phase, self.parent = root, phase, parent
         self.current, self.runner = current, runner
         self.efficiency = phase_kind(phase) == "efficiency"
@@ -554,11 +638,11 @@ class BatchWorkflow:
         self.incoming_feedback = None
         self.repair_history = {}
         self.repair_selection = {}
+        self.carried_categories = []
         self.trace_verdicts = {}
         self.repair_turns_left = repair_turns_left
         self.stage_budget = stage_budget
         self.required_kind = (stage_budget or {}).get("required_kind")
-        self.components_used = tuple(components_used)
         if self.efficiency:
             self.instructions += EFFICIENCY_CONSOLIDATION
             for finding in self.findings.values():
@@ -601,6 +685,18 @@ class BatchWorkflow:
 
     def select(self, message, *, recorded=None):
         groups = message["categories"]
+        if message.get("reuse_categories") is True:
+            if not self.carried_categories or not isinstance(groups, list):
+                raise ValueError("Use reuse_categories only with supplied carried categories and a list of changes")
+            explicit = {group["name"]: dict(group, members=list(group["members"])) for group in groups}
+            if len(explicit) != len(groups):
+                raise ValueError("Use unique category names")
+            assigned = {key for group in explicit.values() for key in group["members"]}
+            for old in self.carried_categories:
+                if members := [key for key in old["members"] if key not in assigned]:
+                    group = explicit.setdefault(old["name"], {**old, "members": []})
+                    group["members"].extend(members)
+            groups = list(explicit.values())
         efficiency = self.efficiency
         limit = MAX_CATEGORIES * (2 if efficiency else 1)
         if not isinstance(groups, list) or not 1 <= len(groups) <= limit:
@@ -613,9 +709,13 @@ class BatchWorkflow:
                 raise ValueError("Use unique named categories with explicit finding IDs")
             by_name[name] = members
             all_ids.extend(members)
-        if len(set(all_ids)) != len(all_ids) or set(all_ids) != set(self.findings):
-            raise ValueError(f"Assign every finding once. Missing {sorted(set(self.findings)-set(all_ids))}; "
-                             f"unknown {sorted(set(all_ids)-set(self.findings))}; total assignments {len(all_ids)}")
+        assigned = set(all_ids)
+        ungrouped = sorted(set(self.findings) - assigned)
+        if len(assigned) != len(all_ids) or assigned - self.findings.keys():
+            raise ValueError(f"Use each known finding at most once. Unknown {sorted(assigned-self.findings.keys())}; "
+                             f"total assignments {len(all_ids)}")
+        if efficiency and ungrouped:
+            raise ValueError(f"Assign every efficiency finding once. Missing {ungrouped}")
         name = message["selected"]
         members = by_name[name]
         previous = (self.stage_budget or {}).get("previous_categories", ())
@@ -715,6 +815,8 @@ class BatchWorkflow:
                  "evidence": message["reason"], "reuse": message["reuse"], "public_checks": ready,
                  "check_fallback": fallback}
         if not efficiency:
+            if ungrouped:
+                focus["ungrouped_findings"] = ungrouped
             comparisons = []
             comparison_ids = list(message.get("comparison_findings", ()))
             named_cases = set(message.get("comparison_cases", ()))
@@ -946,7 +1048,7 @@ class BatchWorkflow:
         current = {t: row for t, row in self.current.items() if row["success"]} if consolidate else targets
         retained = {} if recorded is None else recorded[2]
         checks_for = focus.get("public_checks", {})
-        defaults = self.defaults() if self.efficiency or checks_for else {}
+        defaults = self.defaults() if self.efficiency or checks_for or focus.get("unbound_checks") else {}
 
         by_task = {}
         for finding in findings:
@@ -975,6 +1077,8 @@ class BatchWorkflow:
         from optimizer_sol_judge import JUDGMENT_WORKERS
 
         parallel = not self.efficiency and getattr(self.runner, "semantic_judge", None) is not None
+        draft_dir = out if recorded is None else out.parent
+        parent_impacts = preview_proofs(draft_dir)
         with ThreadPoolExecutor(max_workers=JUDGMENT_WORKERS) as pool:
             jobs = {}
 
@@ -989,6 +1093,8 @@ class BatchWorkflow:
 
             if recorded is None:
                 options = {"on_result": enqueue} if parallel else {}
+                if parent_impacts:
+                    options["parent_impacts"] = parent_impacts
                 try:
                     rows, impact = sampled_rows(self.root, self.runner, version, current, current, out / "targets",
                                                 previous=previous_trials(out), **options)
@@ -1042,9 +1148,10 @@ class BatchWorkflow:
                       and pair_key(row) not in checked and (Path(row["folder"]) / "trace.jsonl").is_file()}
         replayed_successes = {}
         if candidates:
-            proofs = impacts(self.root, self.runner.archive, version, candidates, out / "protected_impact")
+            options = {"parent_impacts": parent_impacts} if parent_impacts else {}
+            proofs = impacts(self.root, self.runner.archive, version, candidates, out / "protected_impact", **options)
             replayed_successes = {pair_key(candidates[t]): proof for t, proof in proofs.items() if proof["reuse"]}
-        return retain_successes(self.runner, self.parent, version, protected, checked, out, feedback, rows,
+        return retain_successes(self.runner, self.parent, version, protected, checked, draft_dir, feedback, rows,
                                 require_determined=True, replayed_successes=replayed_successes)
 
     def verify_defect(self, finding, focus, lane, parent_row, row, original, revised, defaults, out, impact):
@@ -1052,12 +1159,15 @@ class BatchWorkflow:
         declared = focus.get("public_checks", {}).get(key, {})
         specs = declared.get("checks")
         alternative = declared.get("alternative")
+        semantic_judge = getattr(lane, "semantic_judge", None)
+        unbound = focus.get("unbound_checks", {}).get(key)
+        setup = focus.get("check_setup", {}).get(key, {})
         replay = impact.get("first_parent_difference", impact).get("replay")
         criteria = focus.get("criteria", {}).get(key)
         lines = focus.get("candidate_lines", {}).get(key, ())
-        official = official_check_summary(row) if specs else {}
+        official = official_check_summary(row) if specs or unbound else {}
         scope = json.dumps([specs, alternative, {s["tool"]: defaults.get(s["tool"], {}) for s in specs or [] if "tool" in s},
-                            official, replay, criteria, lines],
+                            unbound, setup, official, replay, criteria, lines],
                            sort_keys=True)
         cache_key = (key, parent_row["folder"], row["folder"], row["seed"])
         cached = self.trace_verdicts.get(cache_key)
@@ -1065,6 +1175,8 @@ class BatchWorkflow:
                 and cached is not None and cached[0] == scope):
             return {**cached[1], "judgment_reused": True}
         observed = []
+        evidence_checks, check_context = (), None
+        program_rejected = False
         indexed = ExecutionEvidence(revised)
         parent_index = ExecutionEvidence(original)
         if specs:
@@ -1077,13 +1189,9 @@ class BatchWorkflow:
             if match := matching_projection(specs, observed, indexed, defaults, official, replay):
                 source, occurrence, observed = match
                 observed[0]["equivalent_producer"] = {"source": source, "occurrence": occurrence}
-            if any(check["passed"] is False for check in observed):
-                status = "still_present"
-            elif all(check["passed"] for check in observed):
-                status = "resolved"
-            else:
-                status = None
-            if status:
+            program_rejected = any(check["passed"] is False for check in observed)
+            if all(check["passed"] for check in observed) or (program_rejected and semantic_judge is None):
+                status = "still_present" if program_rejected else "resolved"
                 result = {"verdict": status, "verification": "program", "observed_checks": observed,
                           "parent_checks": declared.get("parent", [])}
                 if status == "still_present":
@@ -1094,12 +1202,28 @@ class BatchWorkflow:
                     result["same_prefix_replay"] = replay
                 self.trace_verdicts[cache_key] = (scope, result)
                 return result
+            evidence_checks = observed
+            check_context = {"checks": declared["checks"], "parent_checks": declared.get("parent", [])}
+        elif semantic_judge is not None and unbound and "parent_checks" in setup:
+            # A check that could not prove the parent fault can still locate useful candidate receipts.
+            programs = {e["program"] for index in (parent_index, indexed) for _, e in index.programs}
+            try:
+                candidate_specs = normalize_checks(unbound, program_names=programs)
+            except ValueError:
+                candidate_specs = ()
+            if candidate_specs:
+                evidence_checks = evaluate_checks(candidate_specs, None, defaults, official, evidence=indexed, replay=replay)
+                check_context = {"checks": candidate_specs, "parent_checks": setup["parent_checks"],
+                                 "parent_check_error": focus.get("check_fallback", {}).get(key) or
+                                 "The check did not establish the parent fault."}
         verdict = local_defect(finding, row, trajectory(original), trajectory(revised), lane,
                                out / "findings" / key.replace("/", "_"), parent_row=parent_row,
-                               mechanism=focus.get("focus"), checks=observed, parent_evidence=parent_index,
-                               candidate_evidence=indexed, semantic_judge=getattr(lane, "semantic_judge", None),
-                               replay=replay, criteria=criteria, candidate_lines=lines)
+                               mechanism=focus.get("focus"), checks=evidence_checks, parent_evidence=parent_index,
+                               candidate_evidence=indexed, semantic_judge=semantic_judge,
+                               replay=replay, criteria=criteria, candidate_lines=lines, check_context=check_context)
         compact = {k: verdict[k] for k in ("verdict", "witness_line", "judge")}
+        if program_rejected:
+            compact.update(verification="sol", program_verdict="still_present")
         compact["judge_evidence"] = verdict["evidence"]
         if "same_prefix_replay" in verdict["evidence"]:
             compact["same_prefix_replay"] = verdict["evidence"]["same_prefix_replay"]
@@ -1128,7 +1252,8 @@ class BatchWorkflow:
             if verdict["verdict"] == "still_present":
                 compact.update(status="observed_mismatch", next_action="revise_harness")
             elif "invalid_witness" in compact["judge"]:
-                compact.update(status="unsupported_reference", next_action="locate_executed_receipt_on_same_draft")
+                compact.update(status="unsupported_reference", next_action="inspect_citation_on_same_draft",
+                               reason=compact["judge"].get("witness_problem", "The cited evidence was unsupported."))
             elif any(check.get("checkpoint_missing") or check.get("input_missing") for check in observed):
                 compact.update(status="checkpoint_not_reached", next_action="inspect_last_observed_prerequisite")
             elif key in focus.get("unbound_checks", {}):

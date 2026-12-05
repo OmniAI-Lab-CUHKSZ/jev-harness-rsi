@@ -2,7 +2,7 @@
 
 The online harness builds choices from the task, official API definitions, and live receipts. Jev-27B selects actions, reusable programs, objects, and arguments. Programs handle deterministic work, and the same model generates locally when the available choices are insufficient.
 
-GPT-6.2 Sol Max improves the harness offline using six batches of 30 training tasks. Each batch has two repair stages and one stage for reducing inference cost or consolidating specialized components. Each stage has 25 charged Sol interactions and can address up to three categories. Drafts are trialed on the selected evidence and checked against prior successes at the first affected action. The controller ranks batch-end versions on 51 held-out tasks and runs the selected version on 429 test tasks. [Optimization protocol](appworld_jev/batch_optimizer.md)
+GPT-6.2 Sol Max improves the harness offline using six batches of 30 training tasks. Each batch has three repair stages followed by one stage for consolidating specialized components and reducing inference cost. Each stage has 30 charged Sol interactions, with up to 10 per category. Each repair stage can accept up to three categories. Drafts are trialed on the selected evidence and checked against prior successes at the first affected action. The controller ranks batch-end versions on 51 held-out tasks and runs the selected version on 429 test tasks. [Optimization protocol](appworld_jev/batch_optimizer.md)
 
 ## Quickstart
 

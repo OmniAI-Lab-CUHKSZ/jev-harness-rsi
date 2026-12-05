@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,10 +9,11 @@ from unittest.mock import Mock, patch
 from active_version import DEFAULT_RETURNS, DEFAULT_VERSION
 from optimizer_batches import STAGES, ServiceTrials, initialize_batches, refresh, train_batches
 from optimizer_batch_verify import BatchWorkflow, failed_trial_feedback, local_defect, sampled_rows
-from optimizer_campaign import CandidateError, NativeTrials, excerpt, inspect_windows, read, retain_successes, run_phase
+from optimizer_campaign import CandidateError, NativeTrials, excerpt, inspect_windows, read, retain_successes, run_phase, saved_preview
 from optimizer_local_checks import evaluate_checks, normalize_checks, observed_failure
-from optimizer_review import (AccountSol, anchors, declared_defaults, measured_span, review_all, review_one, review_queue,
-                              review_reply, trajectory)
+from optimizer_repair_history import carry_categories
+from optimizer_review import (AccountSol, anchors, declared_defaults, measured_span, previous_prefix_findings,
+                              review_all, review_one, review_queue, review_reply, reviewed_findings, trajectory)
 from optimizer_sol import phase_kind, save
 from optimizer_sol_judge import SolJudge
 from optimizer_tools import ARCHIVE, public_event
@@ -91,6 +93,61 @@ class BatchTests(unittest.TestCase):
             rows = runner.dispatch(["first", "last"], finish_task, on_result=enqueue)
             self.assertEqual(collect(rows), {"first": {"task": "first"}, "last": {"task": "last"}})
 
+    @patch("optimizer_batch_verify.sampled_rows")
+    @patch("optimizer_campaign.run_phase")
+    def test_accepted_patch_reviews_the_next_category_as_its_rows_refresh(self, phase, sample):
+        plan = self.initialize()
+        first, other = plan["batches"][0][:2]
+        plan["batches"] = [[first, other]]
+        batch = self.root / "rounds/b01"
+        parent = {t: row(t) for t in (first, other)}
+        save(batch / "initial/rows.json", parent)
+        version = "b01_repair_1_1"
+        shutil.copytree(self.root / "versions/start", self.root / "versions" / version)
+        early = Event()
+        all_scored = Event()
+        selected = f"{first}/1"
+
+        def decide(root, _, stage, code, current, *args, workflow):
+            if stage == "repair_1":
+                focus = {"focus": "binding", "members": [selected], "targets": [first]}
+                save(batch / stage / "accepted_patch.json", {"verification": {"impact": {first: {"reuse": False}},
+                    "finding_verdicts": {selected: {"verdict": "resolved", "witness_line": 3}}}})
+                save(batch / stage / "draft_1/targets/rows.json", {first: row(first, version=version)})
+                return dict(parent=code, version=version, outcome="accepted", reason="verified",
+                            confirmed={}, focus=focus, components=[], sol_usage={"calls": 2})
+            if stage == "repair_1_category_2":
+                self.assertTrue(all_scored.is_set())
+                self.assertEqual(set(workflow.findings), {selected, f"{other}/1"})
+                self.assertEqual(current[first]["version"], version)
+            return dict(parent=code, version=code, outcome="unchanged", reason="skip",
+                        confirmed={}, focus=None, components=[], sol_usage={"calls": 1})
+
+        def refresh_other(root, runner, version, current, tasks, out, *, on_result):
+            self.assertEqual(tasks, [other])
+            self.assertTrue(early.wait(5))
+            all_scored.set()
+            impact = {other: {"reuse": True}}
+            on_result(other, current[other], impact[other])
+            return {other: current[other]}, impact
+
+        def review(root, batch_id, stage, case, *args, prior_repairs, **kwargs):
+            key = case["task_id"]
+            if stage == "repair_1_category_2" and key == first:
+                self.assertFalse(all_scored.is_set())
+                self.assertEqual(prior_repairs[0]["selected_steps"][0]["witness_line"], 3)
+                early.set()
+            finding = dict(id=f"{key}/1", start=1, end=1, expected="read", cause="missing read")
+            return dict(task=key, folder=case["folder"], seed=case["seed"], version=case["version"],
+                        findings=[finding], calls_outside_budget=1, input_tokens=1, output_tokens=1)
+
+        phase.side_effect, sample.side_effect = decide, refresh_other
+        runner = ServiceTrials(self.root, self.root, self.root / "services")
+        with patch("optimizer_review.review_one", side_effect=review):
+            self.assertEqual(train_batches(self.root, plan, runner, Mock()), [version])
+        self.assertTrue(early.is_set())
+        self.assertEqual(set(read(batch / "repair_1_category_2/reviewed.json")), {first, other})
+
     def test_draft_judgment_starts_on_the_first_scored_candidate(self):
         workflow = self.workflow({"A": ["binding"], "B": ["binding"]})
         workflow.runner.semantic_judge = Mock()
@@ -131,6 +188,128 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(runner.retain.call_args.args[2], {"changed": changed})
         self.assertEqual(evidence["protected_results"]["same@1"]["replay_checkpoints"], 12)
         self.assertEqual(evidence["lost"], ["changed@1"])
+
+    def test_shared_incomplete_replay_uses_one_official_draft_score(self):
+        old, unrelated = row("old", True, "earlier"), row("other", True)
+        target = row("target", True, "draft")
+        candidate = row("old", True, "draft")
+        comparison = {"task_id": "old", "seed": 1, "status": "undetermined", "first_change": None,
+                      "shared_checkpoints": 121, "shared_end": {"done": False}}
+        runner = Mock()
+        runner.retain.return_value = {"old": comparison, "other": {**unrelated, "status": "unchanged"}}
+        runner.run.return_value = {"old": candidate}
+        accepted, rows, retained, result = retain_successes(
+            runner, "start", "draft", {"old@1": old, "other@1": unrelated}, {"target@1": target}, self.root,
+            {"target_passed": ["target"]}, {"target": target}, require_determined=True)
+        self.assertTrue(accepted)
+        runner.run.assert_called_once_with("draft", ["old"], 1, self.root / "protected_official/1/old/draft")
+        self.assertEqual(rows, {"target": target})
+        self.assertEqual(retained["old@1"], candidate)
+        self.assertEqual(result["local_outcomes"], {"official_success": 1, "unchanged": 1})
+        self.assertEqual(result["undetermined"], [])
+        self.assertEqual(result["official_protection"]["old@1"]["shared_end"], {"done": False})
+
+    def test_shared_incomplete_replay_requires_a_comparable_official_result(self):
+        old = row("old", True, "earlier")
+        failed = row("old", False, "draft")
+        comparison = {"task_id": "old", "seed": 1, "status": "undetermined", "first_change": None,
+                      "shared_checkpoints": 121}
+        for name, scores, calls, lost in (
+            ("paired regression", [{"old": failed}, {"old": row("old", True)}], ["draft", "start"], ["old@1"]),
+            ("both failed", [{"old": failed}, {"old": row("old")}], ["draft", "start"], []),
+            ("wrong conditions", [{"old": {**failed, "success": True, "conditions": ["other", {}]}}], ["draft"], []),
+            ("no score", [CandidateError("candidate ended before scoring")], ["draft"], []),
+            ("old score cannot prove new success", [{"old": old}], ["draft"], []),
+        ):
+            with self.subTest(name=name):
+                runner = Mock()
+                runner.retain.return_value = {"old": comparison}
+                runner.run.side_effect = scores
+                accepted, _, retained, result = retain_successes(
+                    runner, "start", "draft", {"old@1": old}, {}, self.root, {}, {}, require_determined=True)
+                self.assertFalse(accepted)
+                self.assertEqual(retained, {})
+                self.assertEqual(result["lost"], lost)
+                self.assertEqual(result["undetermined"], [] if lost else ["old@1"])
+                self.assertEqual([call.args[0] for call in runner.run.call_args_list], calls)
+
+    def test_official_fallback_never_repeats_an_available_score_or_overrides_a_local_regression(self):
+        old = row("old", True)
+        failed = row("old", False, "draft")
+        comparison = {"task_id": "old", "seed": 1, "status": "undetermined", "first_change": None,
+                      "shared_checkpoints": 121}
+        runner = Mock()
+        runner.retain.return_value = {"old": comparison}
+        accepted, _, _, result = retain_successes(
+            runner, "start", "draft", {"old@1": old}, {}, self.root, {}, {"old": failed}, require_determined=True)
+        self.assertFalse(accepted)
+        self.assertEqual(result["lost"], ["old@1"])
+        runner.run.assert_not_called()
+        runner.retain.return_value = {"old": {**comparison, "first_change": {"parent": "decide"}}}
+        accepted, _, _, result = retain_successes(
+            runner, "start", "draft", {"old@1": old}, {}, self.root, {}, {}, require_determined=True)
+        self.assertFalse(accepted)
+        self.assertEqual(result["undetermined"], ["old@1"])
+        runner.run.assert_not_called()
+        other = row("other", True)
+        runner.retain.return_value = {"old": comparison, "other": {**other, "status": "regression"}}
+        accepted, _, _, result = retain_successes(
+            runner, "start", "draft", {"old@1": old, "other@1": other}, {}, self.root, {}, {}, require_determined=True)
+        self.assertFalse(accepted)
+        self.assertEqual(result["lost"], ["other@1"])
+        runner.run.assert_not_called()
+
+    def test_old_task_official_score_is_reused_on_same_draft_recheck_and_refresh(self):
+        self.initialize()
+        version = "b01_repair_1_1"
+        save(self.root / "versions" / version / "catalog.json", {"programs": {}, "skills": {}})
+        runner = NativeTrials(self.root, ARCHIVE, "test", "0")
+        w = self.workflow({"A": ["wrong binding"]})
+        w.runner = runner
+        old = row("older", True, "earlier")
+        protection = {"older@1": old}
+        comparison = {"task_id": "older", "seed": 1, "status": "undetermined", "first_change": None,
+                      "shared_checkpoints": 121}
+        targets = {"A": row("A", True, version)}
+        impact = {"A": {"reuse": False}}
+        stage = self.root / "rounds/b01/repair_1"
+        draft = stage / "draft_1"
+        focus = {"targets": ["A"], "members": ["A/1"]}
+
+        def score_task(command, **_):
+            out = Path(command[command.index("--out") + 1])
+            self.assertEqual(read(out / "sample.json"), {"tasks": ["older"], "version": version, "seed": 1, "replay": False})
+            folder = out / "semantic/older"
+            save(folder / "result.json", dict(task_id="older", seed=1, success=True, input_tokens=10, output_tokens=0,
+                 api_calls=1, error=None, seconds=1.0, execution_model="model", execution_settings={},
+                 campaign_evaluation=dict(success=True, total_tokens=10, jev_choices=1, open_calls=0)))
+            events = [{"event": "task", "instruction": "Read the record"},
+                      {"event": "model", "operation": "decide", "response": {"input_tokens": 10}}]
+            (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf8")
+            return Mock(returncode=0)
+
+        with (patch.object(runner, "retain", return_value={"older": comparison}) as compare,
+              patch.object(w, "verify_defect", return_value={"verdict": "resolved"}) as judge,
+              patch("optimizer_batch_verify.trace_events", return_value=[]),
+              patch("optimizer_batch_verify.sampled_rows", return_value=(targets, impact)) as sample,
+              patch("optimizer_campaign.subprocess.run", side_effect=score_task) as launch):
+            ok, target_rows, confirmed, feedback = w.verify(version, focus, protection, draft)
+            self.assertTrue(ok)
+            recorded = (target_rows, impact, feedback["finding_verdicts"])
+            ok, _, again, recheck = w.verify(version, focus, protection, draft / "recheck_03", recorded=recorded)
+            self.assertTrue(ok)
+            self.assertEqual(again, confirmed)
+            self.assertEqual(recheck["official_protection"], feedback["official_protection"])
+            self.assertEqual(compare.call_args_list[0].args[3], compare.call_args_list[1].args[3])
+            save(draft / "targets/rows.json", target_rows)
+            save(stage / "accepted_patch.json", {"verification": recheck})
+            decision = {"version": version, "parent": "start", "confirmed": confirmed}
+            rows, manifest = refresh(self.root, runner, {**w.current, "older": old}, decision, stage)
+            self.assertEqual(rows["older"], confirmed["older@1"])
+            self.assertEqual(manifest["source"]["older"], "verified_candidate_run")
+            judge.assert_called_once()
+            sample.assert_called_once()
+            launch.assert_called_once()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -298,6 +477,40 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(draft["focused_sites"][task + ":3"], packet)
         self.assertEqual(draft["class_trajectory_excerpts"][task + "/1"]["site"], task + ":3")
 
+    def test_opening_a_decision_window_supplies_the_complete_site_in_the_same_turn(self):
+        task = self.initialize()["batches"][0][0]
+        folder = self.root / "recording" / task
+        folder.mkdir(parents=True)
+        ballot = model(5)
+        ballot["request"].update(options=["wrong", "requested"], state="observed", skill="exact")
+        ballot["response"]["index"] = 0
+        trace = [dict(event="task", task_id=task), ballot, {"event": "work_state", "requirements": []},
+                 model(5), dict(event="summary", success=False)]
+        (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, trace)), encoding="utf8")
+        provider = Mock()
+        provider.parameters.side_effect = lambda _, data: data
+        provider.generate.side_effect = [
+            (json.dumps({"action": "inspect", "reads": [{"start": 2, "lines": 1}]}), 1, 1),
+            (json.dumps({"action": "review", "findings": [dict(start=2, end=3, decision_line=2,
+                                                               cause="wrong", expected="requested")]}), 1, 1)]
+        result = review_one(self.root, "b01", "repair_1", {**row(task), "folder": str(folder)}, provider, {})
+        self.assertEqual(result["calls_outside_budget"], 2)
+        evidence = provider.parameters.call_args_list[1].args[1]["focused_sites"][2]
+        self.assertEqual(evidence["jev_input"]["options"], ["wrong", "requested"])
+        self.assertEqual(evidence["jev_input"]["skill"], "exact")
+
+    def test_re_review_exposes_only_earlier_findings_with_matching_cited_events(self):
+        folder = self.root / "previous" / "task"
+        folder.mkdir(parents=True)
+        (folder / "trace.jsonl").touch()
+        early, late = {"id": "task/1", "end": 2}, {"id": "task/2", "end": 3}
+        previous = dict(task="task", seed=1, folder=str(folder), findings=[early, late])
+        start = {"event": "task", "task_id": "task", "seed": 1}
+        original = list(enumerate([start, effect("same"), effect("old")], 1))
+        revised = list(enumerate([start, effect("same"), effect("new")], 1))
+        with patch("optimizer_review.training_trace", return_value=iter(original)):
+            self.assertEqual(previous_prefix_findings(revised, row("task"), previous), [early])
+
     def test_handoff_evidence_identifies_the_intervening_generation_before_the_rejection(self):
         from optimizer_review import decision_site, site_evidence
 
@@ -423,6 +636,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(Path(plan["start_source"]), DEFAULT_VERSION)
         self.assertNotIn("repair_turns", plan)
         self.assertEqual(plan["repair_categories_per_stage"], 3)
+        self.assertEqual(plan["limits"]["repair_3"], {"turns": 30})
         self.assertEqual(plan["efficiency_categories_per_stage"], 3)
         start = self.root / "versions/start"
         for name in FILES:
@@ -507,6 +721,30 @@ class BatchTests(unittest.TestCase):
         self.assertIsNone(payload["read_interface"])
         self.assertEqual((verdict["judge"]["calls"], verdict["judge"]["input_tokens"]), (2, 23))
 
+    def test_state_repair_can_cite_recorded_jev_input_as_state_evidence(self):
+        state = json.dumps({"requirements": [{"remaining_writes": [9], "confirmed_writes": [7]}]})
+        events = [
+            (7, {"event": "model", "operation": "decide", "request": {"state": state, "options": ["Read", "Write"]},
+                 "response": {"index": 1, "reasoning": "private"}}),
+            (8, {"event": "model", "operation": "generate", "request": {"messages": []}, "response": {"text": "{}"}}),
+        ]
+        replies = [{"action": "inspect", "reads": [{"side": "candidate", "line": 7}, {"side": "candidate", "line": 8}]},
+                   {"action": "decide", "index": 2, "reason": "Line 7 supplies remaining write 9.", "witness_line": 7}]
+        outcomes = {"work_state": "resolved", "writeback": "resolved", "execution": "unresolved"}
+        for site, expected in outcomes.items():
+            with self.subTest(site=site):
+                provider = Mock()
+                provider.generate.side_effect = [(json.dumps(reply), 1, 1) for reply in replies]
+                finding = dict(id="A/1", start=1, end=2, cause="pending write disappeared",
+                               expected="Jev receives remaining write 9", failure_site=site)
+                result = local_defect(finding, row("A"), [], [], None, self.root / site, events=events,
+                                      semantic_judge=SolJudge(provider))
+                self.assertEqual(result["verdict"], expected)
+                first, second = provider.parameters.call_args.args[1]["supplement"]
+                self.assertEqual(first["evidence"]["event"]["state"], state)
+                self.assertNotIn("reasoning", first["evidence"]["event"])
+                self.assertEqual(second["evidence"]["status"], "public record unavailable")
+
     def test_invalid_witness_can_be_corrected_only_inside_the_existing_judge_turns(self):
         receipt = {"event": "native_observation", "source": "records__read", "ref": "r1",
                    "value": [{"id": 7}], "complete": True}
@@ -521,6 +759,52 @@ class BatchTests(unittest.TestCase):
                                       semantic_judge=SolJudge(provider))
                 self.assertEqual((result["verdict"], result["judge"]["calls"]), (expected, 2))
                 self.assertEqual(provider.parameters.call_args.args[1]["supplement"][0]["invalid_witness"], 77)
+
+    def test_recorded_choice_can_correct_a_finding_that_includes_the_later_submission(self):
+        from optimizer_evidence import ExecutionEvidence
+
+        parent = ExecutionEvidence([
+            (3, model(3)),
+            (4, {"event": "jev_choice", "stage": "delivery", "selected": "ready", "index": 0}),
+            (5, {"event": "api", "app": "supervisor", "api": "complete_task", "arguments": {},
+                 "response": {"done": True, "api_calls": 1}}),
+        ])
+        events = [(6, model(3)), (7, {"event": "jev_choice", "stage": "delivery", "selected": "pending", "index": 1})]
+        for site, line, expected in (("jev_choice", 7, "resolved"), ("jev_choice", 6, "unresolved"),
+                                     ("execution", 7, "unresolved")):
+            with self.subTest(site=site, line=line):
+                provider = Mock()
+                provider.generate.return_value = (json.dumps({"action": "decide", "index": 2,
+                    "reason": "The recorded decision leaves the task pending", "witness_line": line}), 10, 2)
+                finding = dict(id="A/1", start=3, end=5, cause="premature completion", expected="choose Continue",
+                               failure_site=site, decision_line=3)
+                result = local_defect(finding, row("A"), [], trajectory(events), None, self.root / f"{site}-{line}",
+                                      events=events, parent_evidence=parent, semantic_judge=SolJudge(provider))
+                self.assertEqual(result["verdict"], expected)
+                if expected == "unresolved":
+                    self.assertEqual(result["judge"]["invalid_candidate_line"], line)
+                    self.assertIn("does not support", result["judge"]["witness_problem"])
+
+    def test_dispatched_arguments_witness_a_binding_but_do_not_prove_an_effect(self):
+        args = {"item_id": 7}
+        operation = {"event": "native_operation", "tool": "app__approve", "arguments": [args],
+                     "count": 1, "scope": "approve the selected item"}
+        call = {"event": "api", "app": "app", "api": "approve", "arguments": args,
+                "response": {"api_calls": 1, "value": "Execution failed. Insufficient balance."}}
+        budget_rejection = {**call, "response": {"api_calls": 0, "value": "Task API budget exhausted"}}
+        for site, result_call, expected in (("candidate_presentation", call, "resolved"),
+                                            ("execution", call, "unresolved"),
+                                            ("candidate_generation", budget_rejection, "unresolved")):
+            with self.subTest(site=site):
+                events = [(4, operation), (5, result_call)]
+                provider = Mock()
+                provider.generate.return_value = (json.dumps({"action": "decide", "index": 2,
+                    "reason": "The registered binding used item 7", "witness_line": 4}), 10, 2)
+                finding = dict(id="A/1", start=1, end=1, cause="bound the wrong item",
+                               expected="bind item 7", failure_site=site)
+                result = local_defect(finding, row("A"), [], trajectory(events), None, self.root / site,
+                                      events=events, semantic_judge=SolJudge(provider))
+                self.assertEqual(result["verdict"], expected)
 
     def test_replayed_transition_has_an_anchored_mechanical_verdict_and_direct_evidence(self):
         from optimizer_evidence import ExecutionEvidence
@@ -640,7 +924,7 @@ class BatchTests(unittest.TestCase):
                      "reason": "wrong projection", "reuse": "project exact keys",
                      "checks": {"A/1": [{"coverage": planned}]}}
         focus = workflow.select(selection)
-        lane = Mock()
+        lane = Mock(semantic_judge=None)
         for ids, status, counts in (([1, 2, 3], "resolved", (0, 0, 0)),
                                     ([1, 2, 4], "still_present", (1, 1, 0)),
                                     ([1, 2, 3, 3], "still_present", (0, 0, 1))):
@@ -653,7 +937,7 @@ class BatchTests(unittest.TestCase):
                 check = proof["observed_checks"][0]
                 self.assertEqual(check["outputs"][0]["ref"], "r4")
                 self.assertEqual(tuple(check[key] for key in ("missing_keys", "extra_keys", "duplicate_keys")), counts)
-        lane.semantic_judge.judge.assert_not_called()
+        lane.judge.assert_not_called()
         changed = {**selection, "checks": {"A/1": [{"coverage": {**planned, "relation": "ordered_equal"}}]}}
         self.assertNotIn("alternative", workflow.select(changed)["public_checks"]["A/1"])
         first_attempt = {**planned, "actual": [{**planned["actual"][0], "occurrence": 1}]}
@@ -699,10 +983,83 @@ class BatchTests(unittest.TestCase):
             check.assert_not_called()
             # A revised predicate must be evaluated even when the candidate trace matches in full.
             focus["public_checks"]["A/1"]["checks"][0]["args"]["answer"] = "a different answer"
+            workflow.runner.semantic_judge.judge.return_value = {
+                "index": 0, "reason": "The submitted answer does not match the checked answer."}
             ok, _, _, feedback = workflow.verify("draft3", focus, {}, self.root)
             self.assertFalse(ok)
             self.assertEqual(feedback["finding_verdicts"]["A/1"]["verdict"], "still_present")
+            self.assertEqual(feedback["finding_verdicts"]["A/1"]["program_verdict"], "still_present")
             check.assert_called_once()
+            workflow.runner.semantic_judge.judge.assert_called_once()
+
+    @patch("optimizer_batch_verify.trace_events")
+    @patch("optimizer_batch_verify.target_execution_feedback", return_value={})
+    @patch("optimizer_batch_verify.sampled_rows")
+    def test_sol_can_correct_rejected_program_check_then_protect_old_successes(self, sample, _, traces):
+        workflow = self.workflow({"A": ["read a directory instead of the listed file"]})
+        path = "/home/user/report.csv"
+        tool = "file_system__show_file"
+        original = [(1, {"event": "api", "app": "file_system", "api": "show_file", "arguments": {"file_path": "~/"},
+                         "response": {"value": "Execution failed. Expected a file."}})]
+        candidate = [
+            (1, {"event": "native_operation", "tool": tool, "count": 1, "arguments": [{"file_path": "~/report.csv"}]}),
+            (2, {"event": "api", "app": "file_system", "api": "show_file", "arguments": {"file_path": "~/report.csv"},
+                 "response": {"value": {"path": path, "content": "included"}}}),
+            (3, {"event": "native_observation", "source": tool, "ref": "r1",
+                 "value": {"path": path, "content": "included"}, "complete": True}),
+        ]
+        traces.side_effect = lambda case: original if case["version"] == "start" else candidate
+        lane = workflow.runner
+        provider = Mock()
+        provider.generate.return_value = (json.dumps({"action": "decide", "index": 2,
+            "reason": "The complete read of ~/report.csv returns the required absolute path.", "witness_ref": "r1"}), 10, 2)
+        lane.semantic_judge = SolJudge(provider)
+        old = row("older", True)
+        lane.retain.return_value = {"older": {**old, "status": "regression"}}
+        sample.return_value = ({"A": row("A", version="draft")}, {"A": {"reuse": True, "reference": "previous_draft"}})
+        check = {"tool": tool, "args": {"file_path": path}, "complete": True, "fields": ["path", "content"]}
+        focus = workflow.select({"categories": [{"name": "file read", "members": ["A/1"]}],
+                                 "selected": "file read", "reason": "wrong file target", "reuse": "read listed file",
+                                 "checks": {"A/1": [check]}})
+        accepted, _, _, report = workflow.verify("draft", focus, {"older@1": old}, self.root / "first")
+        verdict = report["finding_verdicts"]["A/1"]
+        self.assertFalse(accepted)
+        self.assertEqual(report["lost"], ["older@1"])
+        self.assertEqual((verdict["verdict"], verdict["witness_line"]), ("resolved", 3))
+        self.assertEqual(verdict["program_verdict"], "still_present")
+        self.assertFalse(verdict["observed_checks"][0]["passed"])
+        self.assertEqual(verdict["judge_evidence"]["mechanical_check_context"]["checks"][0]["args"], check["args"])
+        self.assertIn("1", verdict["judge_evidence"]["candidate_windows"])
+        lane.retain.assert_called_once()
+        _, _, _, replayed = workflow.verify("draft2", focus, {"older@1": old}, self.root / "second")
+        self.assertTrue(replayed["finding_verdicts"]["A/1"]["judgment_reused"])
+        provider.generate.assert_called_once()
+
+    def test_unbound_candidate_check_locates_receipt_without_deciding_the_verdict(self):
+        workflow = self.workflow({"A": ["selected lookup did not return details"]})
+        finding = workflow.findings["A/1"]
+        initial = [(1, {"event": "native_observation", "source": "app__list", "ref": "r1",
+                        "complete": True, "value": [{"id": 7}]})]
+        observed = [*initial, (3, {"event": "native_observation", "source": "app__detail", "ref": "r2",
+                                  "complete": True, "value": [{"id": 7, "title": "Observed"}]})]
+        check = {"coverage": {"expected": [{"source": "app__list", "keys": ["id"]}],
+                              "actual": [{"source": "app__detail", "keys": ["id"], "fields": ["title"]}],
+                              "relation": "nonempty_subset", "parent_at": 1}}
+        focus = {"unbound_checks": {"A/1": [check]}, "check_fallback": {"A/1": "Parent failure was not established"},
+                 "check_setup": {"A/1": {"parent_checks": [{"passed": None}]}}}
+        lane = workflow.runner
+        provider = Mock()
+        provider.generate.return_value = (json.dumps({"action": "decide", "index": 1,
+                                                     "reason": "The task relation still needs interpretation."}), 10, 2)
+        lane.semantic_judge = SolJudge(provider)
+        result = workflow.verify_defect(finding, focus, lane, workflow.current["A"], row("A", version="draft"),
+                                        initial, observed, {}, self.root, {"reuse": False})
+        self.assertEqual((result["verdict"], result["status"]), ("unresolved", "unbound_check"))
+        supplied = result["judge_evidence"]
+        self.assertEqual(supplied["mechanical_checks"][0]["outputs"][0]["line"], 3)
+        self.assertTrue(supplied["mechanical_checks"][0]["passed"])
+        self.assertEqual(supplied["candidate_windows"]["3"]["ref"], "r2")
+        self.assertIn("parent_check_error", supplied["mechanical_check_context"])
 
     @patch("optimizer_batch_verify.trace_events")
     @patch("optimizer_batch_verify.target_execution_feedback", return_value={})
@@ -953,14 +1310,32 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(read(directory / task / task / "local.json"), outcomes[task])
 
     @patch("optimizer_batch_verify.trace_events", return_value=[])
-    def test_multi_cause_membership_is_complete_and_tasks_are_selected_automatically(self, _):
+    def test_multi_cause_membership_uses_selected_groups_and_rejects_invalid_ids(self, _):
         w = self.workflow({"A": ["binding", "paging"], "B": ["binding"]})
         groups = [dict(name="binding", members=["B/1", "A/1"]), dict(name="paging", members=["A/2"])]
         msg = dict(categories=groups, selected="binding", reason="repeated binding", reuse="runtime field")
         self.assertEqual(w.select(msg)["targets"], ["A", "B"])
-        for bad in (["A/1"], ["A/1", "A/1", "B/1"], ["A/1", "C/1"]):
+        for bad in (["A/1", "A/1", "B/1"], ["A/1", "C/1"]):
             with self.assertRaises(ValueError):
                 w.select({**msg, "categories": [dict(name="binding", members=bad), groups[1]]})
+
+    @patch("optimizer_batch_verify.trace_events", return_value=[])
+    def test_only_unchanged_evidence_carries_its_group_and_sol_can_reassign_it(self, _):
+        workflow = self.workflow({"A": ["binding", "paging"], "B": ["unrelated"]})
+        f = workflow.findings
+        previous = {"A": dict(folder="one", seed=1, version="start", findings=[f["A/1"], f["A/2"]]),
+                    "B": dict(folder="two", seed=1, version="start", findings=[f["B/1"]])}
+        current = {"A": {**previous["A"], "findings": [f["A/1"], dict(f["A/2"], cause="changed")]},
+                   "B": {**previous["B"], "folder": "latest"}}
+        previous_categories = [{"name": "binding", "members": ["A/1", "B/1"]},
+                               {"name": "paging", "members": ["A/2"]}]
+        workflow.carried_categories = carry_categories(previous, previous_categories, current)
+        self.assertEqual(workflow.carried_categories, [{"name": "binding", "members": ["A/1"]}])
+        msg = dict(reuse_categories=True, categories=[dict(name="other", members=["A/2", "B/1"])],
+                   selected="binding", reason="observed", reuse="runtime arguments")
+        self.assertEqual(workflow.select(msg)["members"], ["A/1"])
+        msg.update(categories=[dict(name="other", members=["A/1", "A/2", "B/1"])], selected="other")
+        self.assertEqual(workflow.select(msg)["categories"], msg["categories"])
 
     @patch("optimizer_batch_verify.trace_events", return_value=[])
     def test_efficiency_groups_both_kinds_and_selects_one_opportunity(self, _):
@@ -985,6 +1360,25 @@ class BatchTests(unittest.TestCase):
         wrong = [{**group, "kind": "saving"} for group in groups]
         with self.assertRaisesRegex(ValueError, "consolidation findings"):
             w.select({**select, "categories": wrong, "selected": "record binding"})
+
+    @patch("optimizer_batch_verify.trace_events", return_value=[])
+    def test_ungrouped_repairs_remain_available_for_a_later_selection(self, _):
+        current = {"A": row("A"), "B": row("B")}
+        reviews = {task: {"findings": [{"id": f"{task}/1", "start": 1, "end": 1}]} for task in current}
+        workflow = BatchWorkflow(self.root, "repair_1", "start", current, reviews, None)
+
+        def proposal(task):
+            return {"categories": [{"name": task, "members": [f"{task}/1"], "note": "local repair and check"}],
+                    "selected": task, "reason": "observed defect", "reuse": "shared operation"}
+
+        first = workflow.select(proposal("A"))
+        self.assertEqual(first["targets"], ["A"])
+        self.assertEqual(first["ungrouped_findings"], ["B/1"])
+        self.assertEqual(first["categories"][0]["note"], "local repair and check")
+        self.assertEqual(workflow.select(proposal("B"))["targets"], ["B"])
+        self.assertEqual(set(workflow.findings), {"A/1", "B/1"})
+        with self.assertRaisesRegex(ValueError, "Use each known finding at most once"):
+            workflow.select(proposal("unknown"))
 
     @patch("optimizer_batch_verify.trace_events", return_value=[])
     def test_grouping_allows_six_categories_per_kind(self, _):
@@ -1456,6 +1850,101 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(provider.generate.call_count, 2)
         self.assertEqual(followup[known]["reused_from_stage"], "repair_1")
 
+    def test_efficiency_reuses_success_facts_and_revisits_changed_components(self):
+        task = self.initialize()["batches"][0][0]
+        folder = self.root / "recording" / task
+        folder.mkdir(parents=True)
+        trace = [dict(event="task", task_id=task), model(8), effect("read"), dict(event="summary", success=True)]
+        (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, trace)), encoding="utf8")
+        current = {task: {**row(task, True), "folder": str(folder)}}
+        provider = Mock()
+        provider.parameters.side_effect = lambda _, data: data
+        opportunity = dict(kind="saving", start=2, end=2, after=0, through=3,
+                           cause="model after read", expected="same result", reuse="existing program")
+        provider.generate.side_effect = [
+            (json.dumps({"action": "review", "findings": [opportunity]}), 5, 1),
+            (json.dumps({"action": "review", "revisions": {}}), 2, 1)]
+        stages = self.root / "rounds/b01"
+        initial = review_all(self.root, "b01", "efficiency", "start", current, provider)
+        save(stages / "efficiency/reviewed.json", initial)
+        versions = self.root / "versions"
+        shutil.copytree(versions / "start", versions / "moved")
+        state = versions / "moved/state.py"
+        state.write_text("\n" + state.read_text(encoding="utf8"), encoding="utf8")
+        unchanged = review_all(self.root, "b01", "efficiency_category_2", "moved", current, provider,
+                               previous_stage="efficiency")
+        self.assertEqual(unchanged[task]["calls_outside_budget"], 0)
+        self.assertEqual(unchanged[task]["catalogue_version"], "moved")
+        save(stages / "efficiency_category_2/reviewed.json", unchanged)
+        shutil.copytree(versions / "moved", versions / "changed")
+        state = versions / "changed/state.py"
+        state.write_text(state.read_text(encoding="utf8") + "\ndef example_scope():\n    return 3\n", encoding="utf8")
+        next_review = review_all(self.root, "b01", "efficiency_category_3", "changed", current, provider,
+                                 previous_stage="efficiency_category_2")
+        data = provider.parameters.call_args.args[1]
+        self.assertNotIn("timeline", data)
+        self.assertEqual(data["component_changes"], {"resources": ["state.py"], "symbols": {"state.py": ["example_scope"]}})
+        changed_code = data["shared_source_changes"]["state.py"]
+        self.assertIn("+def example_scope():", changed_code["excerpt"])
+        self.assertEqual(changed_code["request"], {"index": "source_changes", "resource": "state.py"})
+        self.assertIn("return 3", changed_code["current_definitions"]["example_scope"]["excerpt"])
+        self.assertIn(3, data["cost_anchors"])
+        self.assertEqual(next_review[task]["findings"], initial[task]["findings"])
+        self.assertEqual(next_review[task]["reused_recording_evidence"], "efficiency_category_2")
+        self.assertEqual(next_review[task]["reused_opportunities"], 1)
+        self.assertEqual(provider.generate.call_count, 2)
+
+    def test_efficiency_review_keeps_unchanged_ids_when_one_opportunity_changes(self):
+        previous = {"findings": [{"id": "case/1", "cause": "fixed"},
+                                 {"id": "case/3", "cause": "stays"},
+                                 {"id": "case/7", "cause": "outdated"}]}
+        review = {"revisions": {"case/1": None, "case/7": {"cause": "updated"}},
+                  "findings": [{"cause": "new"}]}
+        findings, _, kept = reviewed_findings("case", review, previous)
+        self.assertEqual(findings, [{"id": "case/3", "cause": "stays"}, {"id": "case/7", "cause": "updated"},
+                                    {"id": "case/8", "cause": "new"}])
+        self.assertEqual(kept, 1)
+        with self.assertRaises(ValueError):
+            reviewed_findings("case", review, None)
+
+    def test_shared_efficiency_source_diff_can_be_paged(self):
+        change = "some old source\n" * 1000
+        origins = {"source_changes": {"state.py": change}}
+        first = excerpt({"index": "source_changes", "resource": "state.py"}, self.root, origins)
+        second = excerpt(first["next_read"], self.root, origins)
+        self.assertEqual(first["excerpt"] + second["excerpt"], change)
+
+    @patch("optimizer_impact.version_stream")
+    @patch("optimizer_impact.impact_case")
+    def test_preview_returns_batchwide_scope_and_reuses_parent_replay_in_formal_trial(self, replay, _):
+        rows = {t: {**row(t), "folder": str(self.root / "initial" / t)} for t in ("A", "B", "C")}
+        for task in ("A", "B"):
+            folder = Path(rows[task]["folder"])
+            folder.mkdir(parents=True)
+            (folder / "trace.jsonl").touch()
+        runner = Mock()
+        runner.archive = self.root
+        save(self.root / "offline/public_functions.json", [])
+        previous = {**rows["B"], "folder": "old draft", "version": "draft1", "success": True}
+        replay.side_effect = lambda stream, case, functions: (
+            {"reuse": True, "checkpoints": 6} if case["task_id"] == "A" or case["version"] == "draft1"
+            else {"reuse": False, "reason": "different request or observable effect", "line": 9,
+                  "recorded": "decide", "candidate": "decide", "replay": {"parent_line": 9}})
+        path = self.root / "rounds/b01/repair_1/draft_2"
+        origins = {"trial_files": {}}
+        preview = saved_preview(self.root, path / "preview.json", runner, "start", "draft2",
+                                {"edits": []}, origins, current=rows)
+        result = preview["batch_impact"]
+        self.assertEqual((result["unchanged"], result["diverged"], result["unverified"]), (["A"], ["B"], ["C"]))
+        self.assertEqual(json.loads(excerpt(result["read"], self.root, origins)["excerpt"])["B"]["line"], 9)
+        parent_impacts = read(path / "preview_impact/impact.json")
+        candidates, proof = sampled_rows(self.root, runner, "draft2", rows, ["A", "B"], path / "targets",
+                                         previous={"B": previous}, parent_impacts=parent_impacts)
+        self.assertEqual([c.args[1]["version"] for c in replay.call_args_list], ["start", "start", "draft1"])
+        self.assertEqual(candidates, {"A": rows["A"], "B": previous})
+        self.assertEqual(proof["B"]["first_parent_difference"], parent_impacts["B"])
+        runner.run.assert_not_called()
+
     @patch("optimizer_impact.version_stream")
     @patch("optimizer_impact.impact_case")
     def test_completed_previous_draft_avoids_sampling_only_if_it_replays_in_full(self, replay, _):
@@ -1511,6 +2000,7 @@ class BatchTests(unittest.TestCase):
         plan = self.initialize()
         plan.pop("repair_categories_per_stage")  # A plan saved before shared per-stage budgets.
         plan.pop("efficiency_categories_per_stage")
+        plan["limits"].pop("repair_3")
         plan["batches"] = [plan["batches"][0][:1], plan["batches"][1][:1]]
         runner = Mock()
         runner.run.side_effect = lambda version, tasks, seed, out: {t: row(t, version=version) for t in tasks}
@@ -1538,7 +2028,7 @@ class BatchTests(unittest.TestCase):
 
         def decide(root, batch, stage, parent, current, initial, history, protected, runner, provider,
                    limits, earlier, *, workflow):
-            calls.append((stage, parent, limits["turns"], workflow.components_used))
+            calls.append((stage, parent, limits["turns"]))
             if stage == "repair_1_category_2":
                 self.assertTrue(current[tasks[0]]["success"])
                 self.assertIn(f"{tasks[0]}@1", protected)
@@ -1548,6 +2038,10 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(workflow.stage_budget["max_categories"], 3)
                 self.assertEqual([item["focus"] for item in workflow.stage_budget["previous_categories"]],
                                  ["repair_1", "repair_1_category_2"])
+            if stage == "repair_3":
+                self.assertTrue(all(current[t]["success"] for t in tasks))
+                return dict(parent=parent, version=parent, outcome="unchanged", reason="no eligible current tasks",
+                            focus=None, confirmed={}, sol_usage={"calls": 0})
             if stage == "efficiency_category_2":
                 self.assertTrue(workflow.efficiency)
                 self.assertEqual(workflow.stage_budget["previous_categories"][0]["kind"], "consolidation")
@@ -1571,20 +2065,21 @@ class BatchTests(unittest.TestCase):
         phase.side_effect = decide
         refreshed.side_effect = refresh_rows
         self.assertEqual(train_batches(self.root, plan, runner, None), ["b01_efficiency_category_3_1"])
-        self.assertEqual(calls, [("repair_1", "start", 10, ()),
-                                 ("repair_1_category_2", "b01_repair_1_1", 10, ("candidates", "programs")),
-                                 ("repair_1_category_3", "b01_repair_1_category_2_1", 10, ("candidates", "programs")),
-                                 ("repair_2", "b01_repair_1_category_3_1", 10, ()),
-                                 ("efficiency", "b01_repair_2_1", 10, ()),
-                                 ("efficiency_category_2", "b01_efficiency_1", 10, ("candidates", "programs")),
-                                 ("efficiency_category_3", "b01_efficiency_category_2_1", 10,
-                                  ("candidates", "programs"))])
-        self.assertEqual([c.kwargs["previous_stage"] for c in review.call_args_list[:4]],
-                         [None, "repair_1", "repair_1_category_2", "repair_1_category_3"])
+        self.assertEqual(calls, [("repair_1", "start", 10),
+                                 ("repair_1_category_2", "b01_repair_1_1", 10),
+                                 ("repair_1_category_3", "b01_repair_1_category_2_1", 10),
+                                 ("repair_2", "b01_repair_1_category_3_1", 10),
+                                 ("repair_3", "b01_repair_2_1", 10),
+                                 ("efficiency", "b01_repair_2_1", 10),
+                                 ("efficiency_category_2", "b01_efficiency_1", 10),
+                                 ("efficiency_category_3", "b01_efficiency_category_2_1", 10)])
+        self.assertEqual([c.kwargs["previous_stage"] for c in review.call_args_list[:5]],
+                         [None, "repair_1", "repair_1_category_2", "repair_1_category_3", "repair_2"])
         phases = read(self.root / "rounds/b01/completed.json")["phases"]
-        self.assertEqual([(p["repair_stage"], p["category_number"], p["repair_turns_remaining"]) for p in phases[:4]],
-                         [("repair_1", 1, 20), ("repair_1", 2, 13), ("repair_1", 3, 9), ("repair_2", 1, 20)])
-        self.assertEqual([(p["focus_kind"], p["efficiency_turns_remaining"]) for p in phases[4:]],
+        self.assertEqual([(p["repair_stage"], p["category_number"], p["repair_turns_remaining"]) for p in phases[:5]],
+                         [("repair_1", 1, 20), ("repair_1", 2, 13), ("repair_1", 3, 9), ("repair_2", 1, 20),
+                          ("repair_3", 1, 30)])
+        self.assertEqual([(p["focus_kind"], p["efficiency_turns_remaining"]) for p in phases[5:]],
                          [("consolidation", 26), ("consolidation", 17), ("saving", 11)])
 
     @patch("optimizer_review.review_all", return_value={})
@@ -1611,9 +2106,12 @@ class BatchTests(unittest.TestCase):
         phase.side_effect = decide
         train_batches(self.root, plan, runner, None)
         self.assertEqual([call.args[2] for call in phase.call_args_list], [
-            "repair_1", "repair_1_category_2", "repair_2", "repair_2_category_2", "repair_2_category_3", "efficiency",
+            "repair_1", "repair_1_category_2", "repair_2", "repair_2_category_2", "repair_2_category_3",
+            "repair_3", "repair_3_category_2", "repair_3_category_3", "efficiency",
         ])
         self.assertEqual(phase.call_args_list[2].args[3], "b01_repair_1_category_2_1")
+        self.assertEqual(phase.call_args_list[5].args[3], "b01_repair_2_category_3_1")
+        self.assertEqual(phase.call_args_list[-1].args[3], "b01_repair_3_category_3_1")
 
     @patch("optimizer_review.review_all", return_value={})
     @patch("optimizer_campaign.run_phase")
@@ -1698,6 +2196,10 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(progress(self.root, plan)["phase"], "repair_1_category_4")
         save(batch / "repair_2/turn_01.json", {})
         self.assertEqual(progress(self.root, plan)["phase"], "repair_2")
+        save(batch / "repair_3_category_2/turn_01.json", {})
+        self.assertEqual(progress(self.root, plan)["phase"], "repair_3_category_2")
+        save(batch / "efficiency/turn_01.json", {})
+        self.assertEqual(progress(self.root, plan)["phase"], "efficiency")
 
     @patch("optimizer_review.review_all", return_value={})
     @patch("optimizer_campaign.run_phase")

@@ -111,6 +111,22 @@ class LocalRetentionTests(unittest.TestCase):
         self.assertEqual(result["shared_model_calls"], 1)
         self.assertEqual(result["first_change"]["parent"], "native_operation")
 
+    def test_shared_incomplete_end_records_its_cause_without_a_divergence(self):
+        old = request(["one", "two"])
+        changed = request(["one", "other"])
+        events = [START, dict(event="model", operation=old[0], request=old[1], response={"index": 0})]
+        error = {"error": "BudgetExhausted: Model call budget exhausted"}
+        steps = [changed, ("execution_error", error, None), ("end", {"done": False}, None)]
+        model = Mock(return_value={"index": 1})
+        with patch("optimizer_retention.cursor", scripted):
+            result = compare_case((steps, steps), events, SETTINGS, [], model, fail_on_suffix, defer_judgment=True)
+        self.assertEqual(result["status"], "undetermined")
+        self.assertIsNone(result["first_change"])
+        self.assertNotIn("pending_judgment", result)
+        self.assertEqual(result["shared_end"], {"done": False})
+        self.assertEqual(result["last_execution_error"], {"checkpoint": 2, **error})
+        model.assert_called_once_with("decide", **changed[1])
+
     def test_sol_can_judge_the_observed_divergence_after_jev_selects(self):
         old, new = request(["one", "two"]), request(["two", "one"])
         events = [START, dict(event="model", operation=old[0], request=old[1], response={"index": 0})]
@@ -126,6 +142,39 @@ class LocalRetentionTests(unittest.TestCase):
             result = finish_retention_judgment(pending, judge, Path(directory))
             self.assertEqual((result["status"], result["local_judgments"]), ("regression", 1))
             self.assertNotIn("pending_judgment", result)
+
+    def test_program_regression_is_reviewed_at_the_first_difference(self):
+        failure = ("execution_error", {"error": "Selected file could not be opened."}, None)
+        with patch("optimizer_retention.cursor", scripted):
+            result = compare_case(([action(1)], [failure]), [START], SETTINGS, [], fail_on_suffix, fail_on_suffix)
+            pending = compare_case(([action(1)], [failure]), [START], SETTINGS, [], fail_on_suffix, fail_on_suffix,
+                                   defer_judgment=True)
+        self.assertEqual(result["status"], "regression")
+        self.assertEqual(pending["program_verdict"], "regression")
+        self.assertEqual(pending["pending_judgment"]["evidence"]["draft"], list(failure[:2]))
+        self.assertEqual(pending["pending_judgment"]["evidence"]["parent"][1]["arguments"], [{"id": 1}])
+        self.assertEqual(pending["first_change"]["after_shared_checkpoints"], 0)
+        judge = Mock()
+        judge.judge.side_effect = [{"index": 1, "reason": "The observed read failed."},
+                                   {"index": 2, "reason": "No evidence of an equivalent action."}]
+        for _ in range(2):
+            reviewed = finish_retention_judgment(pending, judge, Path("unused"))
+            self.assertEqual((reviewed["status"], reviewed["local_judgments"]), ("regression", 1))
+            self.assertEqual(reviewed["program_verdict"], "regression")
+
+    def test_recorded_terminal_error_cannot_pass_as_an_alternative(self):
+        stopped = ("end", {"error": "Execution aborted."}, None)
+        with patch("optimizer_retention.cursor", scripted):
+            pending = compare_case(([action(1)], [stopped]), [START], SETTINGS, [], fail_on_suffix, fail_on_suffix,
+                                   defer_judgment=True)
+        judge = Mock()
+        judge.judge.return_value = {"index": 0, "reason": "The new path may recover."}
+        reviewed = finish_retention_judgment(pending, judge, Path("unused"))
+        judge.judge.assert_called_once()
+        self.assertEqual(reviewed["judge"]["index"], 0)
+        self.assertEqual(reviewed["status"], "regression")
+        self.assertIn("terminated", reviewed["reason"])
+        self.assertIn("examined_prefix", reviewed)
 
     def test_sol_gets_recorded_recovery_only_while_the_followup_actions_match(self):
         old_notice, new_notice = "Invalid selector", "Selector has the wrong type"

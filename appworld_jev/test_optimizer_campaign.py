@@ -281,12 +281,12 @@ class CampaignTests(unittest.TestCase):
         def edit(new):
             return [{"resource": "catalog.skills", "old": old, "new": json.dumps(new)}]
         with self.assertRaisesRegex(ValueError, "shared handoff skill"):
-            materialize(parent, self.root / "invalid", edit({"handoff": "a" * 241}), ["skills"], [])
+            materialize(parent, self.root / "invalid", edit({"handoff": "a" * 241}), ["skills"])
         rules = {"resolve_partial_write": {
             "stages": ["action"], "signals": ["api_conflict"], "text": "Resolve the conflicted item and keep successful writes."
         }}
         destination = self.root / "valid"
-        self.assertEqual(materialize(parent, destination, edit({"rules": rules}), ["skills"], []), ["skills"])
+        self.assertEqual(materialize(parent, destination, edit({"rules": rules}), ["skills"]), ["skills"])
         self.assertEqual(read(destination / "catalog.json")["skills"]["rules"], rules)
 
     def test_run_resumes_after_selection_and_only_tests_the_winner(self):
@@ -516,13 +516,22 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(info["lost"], ["previous@2"])
         self.assertTrue(any(t == {"previous"} and replay for _, _, t, replay, _ in runner.calls))
 
-    def test_three_components_count_across_drafts_within_phase(self):
-        version = self.root / "versions/start"
-        edits = [{"resource": "programs.py", "old": "def money_mentions(text):",
-                  "new": "# program\ndef money_mentions(text):"}]
+    def test_three_components_count_on_the_resulting_patch_against_its_parent(self):
+        parent = self.root / "versions/start"
+        first = self.root / "first"
+        names = ("state.py", "programs.py", "choices.py", "harness.py")
+        source = {name: (parent / name).read_text(encoding="utf8") for name in names}
+        edits = [{"resource": name, "old": text, "new": "# Draft edit\n" + text}
+                 for name, text in source.items()]
+        self.assertEqual(materialize(parent, first, edits[:3], ["state", "programs", "candidates"]),
+                         ["candidates", "programs", "state"])
         with self.assertRaisesRegex(ValueError, "three components"):
-            materialize(version, self.root / "invalid", edits, ["programs"], ["state", "skills", "executor"])
-        self.assertEqual(materialize(version, self.root / "valid", edits, ["programs"], []), ["programs"])
+            materialize(parent, self.root / "invalid", edits[3:], ["executor"], base=first)
+        revert = {"resource": "state.py", "old": edits[0]["new"], "new": edits[0]["old"]}
+        revision = materialize(parent, self.root / "revision", [revert, edits[3]],
+                               ["programs", "candidates", "executor"], base=first)
+        self.assertEqual(revision, ["candidates", "executor", "programs"])
+        self.assertEqual(materialize(first, self.root / "next_category", edits[3:], ["executor"]), ["executor"])
 
     def test_paid_turn_caps_include_interrupted_calls_and_resume(self):
         sol = ScriptedSol()

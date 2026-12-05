@@ -1,16 +1,19 @@
 """Per-trajectory Sol review and local cost measurement from observed AppWorld events."""
 
+import ast
 import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from difflib import unified_diff
 from pathlib import Path
 
 from optimizer_local_checks import CHECK_INSTRUCTIONS
 from optimizer_retention import equal
-from optimizer_sol import ResponsesSol, budgeted_turn, phase_kind, save
-from optimizer_tools import compact_value, execution_highlights, official_check_summary, public_event, read, training_trace
+from optimizer_sol import FILES, ResponsesSol, budgeted_turn, phase_kind, resource_text, save
+from optimizer_tools import (compact_value, evidence_page, execution_highlights, official_check_summary,
+                             public_event, read, training_trace)
 
 
 REVIEW_WORKERS = 8
@@ -67,7 +70,9 @@ class AccountSol:
                 windows.append(item)
             if evidence_id is not None:
                 self.evidence_ids.add(evidence_id)
-        sites = {line: value for line, value in data.get("focused_sites", {}).items() if line not in self.site_lines}
+        reopen_sites = {str(line) for line in data.get("reopen_sites", ())}
+        sites = {line: value for line, value in data.get("focused_sites", {}).items()
+                 if line not in self.site_lines or str(line) in reopen_sites}
         self.site_lines.update(sites)
         return {"turn": data["turn"], "opened_windows": windows, "focused_sites": sites,
                 "feedback": data["feedback"],
@@ -133,6 +138,79 @@ class AccountSol:
 
 def trace_events(row):
     return list(training_trace(Path(row["folder"]).parent, row["task_id"]))
+
+
+def existing_review(previous, row):
+    return (previous is not None and previous.get("task") == row["task_id"]
+            and all(previous.get(key) == row[key] for key in ("folder", "seed", "version")))
+
+
+def efficiency_changes(before, after):
+    """Find changes in the review-visible catalogue and executable component sources."""
+    if before == after:
+        return {}
+    old, new = (read(directory / "catalog.json") for directory in (before, after))
+    changes = {}
+    for kind in ("programs", "skills"):
+        left, right = old[kind], new[kind]
+        entries = {key: {"before": left.get(key), "current": right.get(key)}
+                   for key in sorted(left.keys() | right.keys()) if left.get(key) != right.get(key)}
+        if entries:
+            changes[kind] = entries
+
+    def named_definitions(tree):
+        grouped = defaultdict(list)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                grouped[node.name].append(node)
+        return grouped
+
+    diffs, definitions = {}, {}
+    for file in FILES:
+        sources = [resource_text(directory, file) for directory in (before, after)]
+        trees = [ast.parse(source) for source in sources]
+        if ast.dump(trees[0]) == ast.dump(trees[1]):
+            continue
+        diffs[file] = "\n".join(unified_diff(*(source.splitlines() for source in sources),
+                                             fromfile=f"{before.name}/{file}", tofile=f"{after.name}/{file}",
+                                             lineterm=""))
+        old_defs, new_defs = map(named_definitions, trees)
+        symbols = [name for name in sorted(old_defs.keys() | new_defs.keys())
+                   if [ast.dump(node) for node in old_defs[name]] != [ast.dump(node) for node in new_defs[name]]]
+        if symbols:
+            changes.setdefault("symbols", {})[file] = symbols
+            definitions[file] = {name: "\n\n".join(
+                f"Lines {node.lineno} to {node.end_lineno}\n{ast.get_source_segment(sources[1], node)}"
+                for node in new_defs[name]) or "The definition was removed." for name in symbols}
+    if diffs:
+        changes["resources"] = list(diffs)
+        changes["source_diffs"] = diffs
+        changes["source_definitions"] = definitions
+        changes["source_pages"] = {file: evidence_page({"index": "source_changes", "resource": file}, diff,
+                                                       size=8000) for file, diff in diffs.items()}
+        for file, sources in definitions.items():
+            changes["source_pages"][file]["current_definitions"] = {name: evidence_page(
+                {"index": "source_changes", "resource": file, "symbol": name}, content, size=4000)
+                for name, content in sources.items()}
+    return changes
+
+
+def previous_prefix_findings(events, row, previous):
+    if (not previous or previous.get("task") != row["task_id"] or previous.get("seed") != row["seed"]
+            or not previous.get("findings")):
+        return []
+    folder = Path(previous["folder"])
+    if not (folder / "trace.jsonl").is_file():
+        return []
+    through = 0
+    try:
+        for (n, event), (_, earlier) in zip(events, training_trace(folder.parent, row["task_id"])):
+            if event["event"] != earlier["event"] or not equal(public_event(event), public_event(earlier)):
+                break
+            through = n
+    except (OSError, ValueError):
+        return []
+    return [f for f in previous["findings"] if f["end"] <= through]
 
 
 def tokens(event):
@@ -395,6 +473,10 @@ Use these failure_site values: work_state, capability, candidate_generation, can
 jev_choice, execution, writeback, or unknown. Use unknown for missing evidence and add related_families
 only when useful. Separate independent later errors. A missing candidate, a candidate off the visible
 page, and choosing a different visible candidate require different fixes.
+Compare the public facts already produced with the actual state Jev received. For an offered option,
+describe whether the visible label clearly stated its effect and whether the necessary object, scope,
+and binding were available. When a correct choice was followed by a wrong action, cite the selected
+value, the executed arguments or rejection, and the first point where they differ.
 For each repair finding include operation (a short relation or decision independent of the app),
 bindings (which observed inputs and their roles can vary), and consumer (the next step that needs the result).
 Reuse a previous_operations term when its meaning matches; otherwise describe the new operation plainly.
@@ -426,8 +508,50 @@ public reads can legitimately change. Return empty findings with none_reason if 
 A review action proposes no edits."""
 
 
+EFFICIENCY_UPDATE = """
+This successful recording and its cost anchors match the earlier review. Keep supported opportunities
+from previous_efficiency_review. Review the supplied changed code and current definitions for effects on those
+opportunities and for any still-overlapping implementations that the earlier review missed. When parallel
+builders still offer the same operation through different paths, use the recorded inputs and effects to check
+whether the task can demonstrate a new shared route. Add supported opportunities of either kind, including
+ones absent from the earlier review. shared_source_changes provides code and next_read for any remaining text.
+Use the prior trajectory anchors and the observed effects as evidence. Read a local trace window or source
+definition only when needed to decide a specific change.
+Return {"action":"review","revisions":{"TASK/1":null,"TASK/2":{...}},"findings":[...]}.
+Omit earlier IDs that stay valid. Use null for an opportunity that has been implemented or lost its basis,
+and a complete finding to replace an earlier one. List only genuinely new opportunities in findings.
+If there are no updates, return {"action":"review","revisions":{}}.
+"""
+
+
+def reviewed_findings(task, message, previous):
+    """Apply a reviewer's changes to the same recording's opportunities, retaining their original IDs."""
+    none_reason = message.get("none_reason")
+    if previous is not None and message.get("reuse_previous") is True:
+        findings = [dict(finding) for finding in previous["findings"]]
+        return findings, previous.get("none_reason"), len(findings)
+    if "revisions" not in message:
+        findings = message["findings"]
+        if not isinstance(findings, list):
+            raise ValueError("Return a findings list")
+        return [dict(finding, id=f"{task}/{n}") for n, finding in enumerate(findings, 1)], none_reason, 0
+    if previous is None:
+        raise ValueError("Revisions require an earlier review on the same successful recording")
+    old = {finding["id"]: finding for finding in previous["findings"]}
+    edits = message["revisions"]
+    added = message.get("findings", [])
+    if not isinstance(edits, dict) or edits.keys() - old.keys() or not isinstance(added, list):
+        raise ValueError("Revise only IDs from the earlier review and put new opportunities in findings")
+    kept = old.keys() - edits.keys()
+    findings = [dict(revised, id=key) for key, finding in old.items()
+                if (revised := edits.get(key, finding)) is not None]
+    next_id = max((int(key.rsplit("/", 1)[1]) for key in old), default=0) + 1
+    findings.extend(dict(finding, id=f"{task}/{n}") for n, finding in enumerate(added, next_id))
+    return findings, none_reason or (previous.get("none_reason") if not old else None), len(kept)
+
+
 def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, previous_stage="repair_1",
-               catalogue_version=None, prior_repairs=()):
+               catalogue_version=None, catalogue_changes=None, prior_repairs=()):
     from optimizer_campaign import inspect_windows, remembered_evidence
 
     task = row["task_id"]
@@ -436,34 +560,71 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     if final.is_file():
         return read(final)
     efficiency = phase_kind(phase) == "efficiency"
-    same_catalogue = catalogue_version is not None and previous and previous.get("catalogue_version") == catalogue_version
-    if (not efficiency or same_catalogue) and previous and not any(out.glob("turn_*.json")) and (
-            previous["task"] == task and all(previous[k] == row[k] for k in ("folder", "seed", "version"))):
+    same_trace = existing_review(previous, row)
+    same_catalogue = catalogue_version is not None and previous and (
+        previous.get("catalogue_version") == catalogue_version or catalogue_changes == {})
+    if same_trace and (not efficiency or same_catalogue) and not any(out.glob("turn_*.json")):
         # A refresh retains the original row only after its complete path replayed identically.
         result = {**previous, "reused_from_stage": previous_stage,
                   "calls_outside_budget": 0, "input_tokens": 0, "output_tokens": 0}
+        if efficiency:
+            result["catalogue_version"] = catalogue_version
+            result["reused_opportunities"] = len(result["findings"])
         save(final, result)
         return result
     events = trace_events(row)
-    timeline = trajectory(events, show_choices=True)
     anchor_map = anchors(events) if efficiency else {}
+    known_facts = efficiency and same_trace and catalogue_changes is not None
     context = {"batch": batch, "phase": phase, "review_task": task, "instruction": row["instruction"],
                "official_pass": row["success"], "official_checks": official_check_summary(row),
-               "total_online_tokens": row["total_tokens"], "timeline": timeline}
+               "total_online_tokens": row["total_tokens"]}
+    if known_facts:
+        _, observed = execution_highlights(row, events=events)
+        context.update(previous_efficiency_review={"stage": previous_stage, "findings": previous["findings"],
+                                                   "none_reason": previous.get("none_reason")},
+                       component_changes={key: value for key, value in catalogue_changes.items()
+                                          if key not in ("source_diffs", "source_definitions", "source_pages")},
+                       shared_source_changes=catalogue_changes.get("source_pages", {}),
+                       established_execution=observed,
+                       trace_lines=len(events))
+    else:
+        context["timeline"] = trajectory(events, show_choices=True)
+        if anchor_map:
+            context["online_components"] = catalogue
     if anchor_map:
-        context.update(cost_anchors={k: value[:2] for k, value in anchor_map.items()},
-                       online_components=catalogue)
+        context["cost_anchors"] = {k: value[:2] for k, value in anchor_map.items()}
     if not efficiency:
         context["online_components"] = {k: catalogue[k] for k in ("programs", "skills", "previous_operations") if k in catalogue}
         if prior_repairs:
             context["previous_local_repairs"] = prior_repairs
     sites = {} if efficiency else review_sites(events)
     indexed = dict(events)
-    windows, opened, feedback, reopen = {}, [], "", []
+    if not efficiency and not same_trace and (earlier := previous_prefix_findings(events, row, previous)):
+        context["findings_from_matching_prefix"] = earlier
+        for finding in earlier:
+            site = finding.get("decision_line", finding["start"])
+            if site not in sites:
+                event = indexed[site]
+                sites[site] = site_evidence(events, site, ballot=event["event"] == "model"
+                                           and event["operation"] == "decide")
+    windows, opened, feedback, reopen, reopen_sites = {}, [], "", [], []
     turn = 0
     instructions = EFFICIENCY_REVIEW if efficiency else REVIEW + REPAIR_CONTEXT + "\n\n" + CHECK_INSTRUCTIONS
     instructions += (" All windows requested together are returned in opened_windows. Use a next_read for "
                      "more characters, next_window for later lines, or an evidence ID to reopen a prior page.")
+    if not efficiency:
+        instructions += (" Request {\"site\": LINE} in reads to open the recorded state, full ballot or "
+                         "operation, active skill and observed next effects together. "
+                         "If findings_from_matching_prefix is supplied, its cited public events still match. "
+                         "Use the current outcome and later events to decide which findings still apply.")
+    if known_facts:
+        instructions += EFFICIENCY_UPDATE
+    code = root / "versions" / catalogue_version if catalogue_version is not None else root
+    recordings = {(row["folder"], task): events}
+    origins = {"current": {task: row}}
+    if known_facts:
+        origins["source_changes"] = catalogue_changes.get("source_diffs", {})
+        origins["source_definitions"] = catalogue_changes.get("source_definitions", {})
     while True:
         turn += 1
         payload = {**context, "turn": turn, "opened_windows": opened,
@@ -471,30 +632,55 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
                    "reopen_evidence": reopen}
         if not efficiency:
             payload["focused_sites"] = dict(sites)
+            if reopen_sites:
+                payload["reopen_sites"] = reopen_sites
         msg = budgeted_turn(provider, out, turn, {"turns": turn}, instructions, payload)
         reopen = []
+        reopen_sites = []
         try:
             if msg.get("action") == "inspect":
                 requests = []
                 for window in msg["reads"]:
+                    if not efficiency and "site" in window:
+                        line = window["site"]
+                        if type(line) is not int or line not in indexed:
+                            raise ValueError("Give an observed trace line for site")
+                        event = indexed[line]
+                        if line in sites:
+                            reopen_sites.append(line)
+                        else:
+                            sites[line] = site_evidence(events, line, ballot=event["event"] == "model"
+                                                       and event["operation"] == "decide")
+                        continue
+                    if efficiency and catalogue_version is not None and "resource" in window:
+                        request = {k: window[k] for k in ("resource", "symbol", "start", "lines", "offset") if k in window}
+                        if window.get("index") == "source_changes":
+                            request["index"] = "source_changes"
+                        requests.append(request)
+                        continue
                     request = {k: window[k] for k in ("start", "lines", "offset") if k in window}
                     requests.append({"id": window["id"]} if "id" in window else {**request, "task": task})
+                    start, count = request.get("start"), request.get("lines", 20)
+                    if (not efficiency and "id" not in window and request.get("offset", 0) == 0
+                            and type(start) is int and type(count) is int and 0 < count <= 20):
+                        line = decision_site(events, start, start + count - 1)
+                        if line is not None and line not in sites:
+                            sites[line] = site_evidence(events, line, ballot=True)
                 reopen = [str(request["id"]) for request in requests if "id" in request]
-                opened = inspect_windows(requests, out / f"evidence_{turn:02d}.json", root, root,
-                                         {"current": {task: row}}, windows)
+                opened = inspect_windows(requests, out / f"evidence_{turn:02d}.json", code, code,
+                                         origins, windows, recordings=recordings) if requests else []
                 feedback = ""
                 continue
-            findings = msg["findings"]
-            if msg.get("action") != "review" or not isinstance(findings, list):
-                raise ValueError("Return a review with a findings list")
-            if not findings and (not efficiency or not msg.get("none_reason")):
+            if msg.get("action") != "review":
+                raise ValueError("Return a review")
+            findings, none_reason, reused = reviewed_findings(task, msg, previous if known_facts else None)
+            if not findings and (not efficiency or not none_reason):
                 raise ValueError("Explain the observed failure, or explain why this success has no supported improvement")
             newly_located = {}
-            for n, f in enumerate(findings, 1):
+            for f in findings:
                 if not (type(f["start"]) is int and type(f["end"]) is int and
                         1 <= f["start"] <= f["end"] <= len(events) and f["cause"] and f["expected"]):
                     raise ValueError("Give real trace lines, a cause, and the positive expected effect")
-                f["id"] = f"{task}/{n}"
                 if not efficiency:
                     if f.get("error_family") not in ERROR_FAMILIES:
                         f["error_family"] = "unknown"
@@ -541,11 +727,14 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
             feedback = str(error)
     calls = [read(p) for p in out.glob("turn_*.json")]
     result = {"task": task, "folder": row["folder"], "seed": row["seed"], "version": row["version"],
-              "findings": findings, "none_reason": msg.get("none_reason"), "calls_outside_budget": len(calls),
+              "findings": findings, "none_reason": none_reason, "calls_outside_budget": len(calls),
               "input_tokens": sum((c.get("input_tokens") or 0) for c in calls),
               "output_tokens": sum((c.get("output_tokens") or 0) for c in calls)}
     if efficiency and catalogue_version is not None:
         result["catalogue_version"] = catalogue_version
+    if known_facts:
+        result["reused_recording_evidence"] = previous_stage
+        result["reused_opportunities"] = reused
     if not efficiency:
         if not delivery:
             _, observed = execution_highlights(row, events=events)
@@ -579,12 +768,23 @@ def review_queue(root, batch, phase, parent, provider, workers=REVIEW_WORKERS, *
         previous = root / "rounds" / batch / previous_stage / "reviewed.json"
         if previous.is_file():
             earlier = read(previous)
+    deltas = {}
+    if efficiency:
+        for old in {review.get("catalogue_version") for review in earlier.values()} - {None}:
+            try:
+                deltas[old] = efficiency_changes(root / "versions" / old, directory)
+            except (OSError, ValueError, SyntaxError):
+                # Older archives can lack the immediately preceding component sources.
+                pass
+
     def review(row):
+        previous = earlier.get(row["task_id"])
         context = provider.conversation(review=True) if isinstance(provider, AccountSol) else nullcontext(provider)
         with context as reviewer:
             return review_one(root, batch, phase, row, reviewer, catalogue,
-                              earlier.get(row["task_id"]), previous_stage=previous_stage,
-                              catalogue_version=parent, prior_repairs=(prior_repairs or {}).get(row["task_id"], ()))
+                              previous, previous_stage=previous_stage, catalogue_version=parent,
+                              catalogue_changes=deltas.get(previous.get("catalogue_version")) if previous else None,
+                              prior_repairs=(prior_repairs or {}).get(row["task_id"], ()))
 
     with ThreadPoolExecutor(workers) as pool:
         jobs = {}

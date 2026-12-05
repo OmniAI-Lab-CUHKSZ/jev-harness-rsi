@@ -400,6 +400,7 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
         shared = 0
         shared_records = []
         last_call = None
+        last_execution_error = None
         prefix = iter(recorded_prefix)
         matches_recording = bool(recorded_prefix) and world is None
         job = (inputs, seed, settings, world is None)
@@ -434,8 +435,13 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                     break
                 kind, args, _ = left
                 if kind == "end":
-                    status = "unchanged" if args.get("done") else "undetermined"
-                    return {"status": status, "first_change": None, "shared_checkpoints": shared}
+                    result = {"status": "unchanged" if args.get("done") else "undetermined",
+                              "first_change": None, "shared_checkpoints": shared}
+                    if not args.get("done"):
+                        result["shared_end"] = public_value(args)
+                        if last_execution_error is not None:
+                            result["last_execution_error"] = last_execution_error
+                    return result
                 observed = args
                 if kind == "prepare":
                     value = (world.request(kind, **{**args, "experiment_name": f"jev_local_{task['task_id']}_{seed}"})
@@ -462,6 +468,8 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                     index, expected, recorded = next(prefix, (None, None, None))
                     matches_recording = kind == expected and equal(observed, recorded)
                 shared += 1
+                if kind == "execution_error":
+                    last_execution_error = {"checkpoint": shared, **public_value(args)}
                 if kind == "call":
                     last_call = (args, value)
                 elif kind == "native_operation":
@@ -494,10 +502,14 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
             old, new = effect(left), effect(right)
             result = {"first_change": location, "parent_step": [left[0], str(public_value(old))[:700]],
                       "draft_step": [right[0], str(public_value(new))[:700]]}
-            if left[0] == "end" and not old.get("done"):
+            parent_stopped = left[0] == "end" and not old.get("done")
+            program_regression = (not parent_stopped and left[0] not in {"execution_error", "native_feedback"}
+                                  and (right[0] == "execution_error" or right[0] == "end" and new.get("error")))
+            if program_regression:
+                result["program_verdict"] = "regression"
+            if parent_stopped:
                 status = "undetermined"
-            elif (right[0] == "execution_error" or right[0] == "end" and new.get("error")) and left[0] not in {
-                    "execution_error", "native_feedback"}:
+            elif program_regression and not defer_judgment:
                 status = "regression"
             elif left[0] == right[0] and equal(old, new):
                 status = "same_effect"
@@ -506,6 +518,11 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                                          "parent": [left[0], old], "draft": [right[0], new]})
                 if shared_records:
                     evidence["shared_prefix"] = shared_prefix_summary(shared_records)
+                if program_regression:
+                    evidence["program_verdict"] = {
+                        "status": "regression",
+                        "reason": "The draft encountered an execution error at the first difference while the parent advanced.",
+                    }
                 if (defer_judgment and matches_recording and counts["shared_model_calls"] == 0
                         and location["parent"] == location["draft"] == "native_feedback"
                         and isinstance(old.get("reason"), str) and isinstance(new.get("reason"), str)):
@@ -540,6 +557,12 @@ def compare_case(streams, events, conditions, functions, model, open_world, *, p
                         "model request can differ in the rejection text in its diagnostic fields. Compare the "
                         "actual matched operation and complete receipt, or the stopping point if replay diverges. "
                         "This is evidence about availability of the recovery route."
+                    )
+                if program_regression:
+                    request["skill"] += (
+                        " Review the program's regression verdict at the identified step. Ground an equivalent "
+                        "step in observed effects or a supported recovery at this checkpoint. A recorded terminal "
+                        "execution error does not establish a continuation."
                     )
                 # Only equivalent recorded prefixes can reuse evidence. The current draft still
                 # executes both branches to obtain their actual first differing effects.

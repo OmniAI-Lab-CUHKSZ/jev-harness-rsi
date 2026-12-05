@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -463,6 +463,48 @@ def verify(phase, runner, parent, version, current, protected, targets, out, *, 
     return retain_successes(runner, parent, version, protected, checked, out, evidence, trials)
 
 
+def confirm_shared_stop(runner, parent, version, original, comparison, draft_trial, out):
+    task, seed = original["task_id"], original["seed"]
+    official = {}
+    result = {**comparison, "official_trials": official}
+
+    def score(side, expected_version, row):
+        def matches(row):
+            return (row is not None and row.get("task_id") == task and row.get("seed") == seed
+                    and row.get("version") == expected_version and row.get("conditions") == original["conditions"]
+                    and type(row.get("success")) is bool)
+
+        if not matches(row):
+            try:
+                row = runner.run(expected_version, [task], seed, out / side).get(task)
+            except CandidateError as error:
+                official[side] = {"version": expected_version, "status": "execution_error", "error": str(error)}
+                return None
+        if not matches(row):
+            official[side] = {"version": expected_version, "status": "unmatched_official_score",
+                              "expected_conditions": original["conditions"],
+                              "observed": {k: v for k, v in (row or {}).items()
+                                           if k in ("task_id", "seed", "version", "conditions")}}
+            return None
+        official[side] = {k: row[k] for k in ("task_id", "seed", "version", "success", "status", "folder") if k in row}
+        if checks := official_check_summary(row):
+            official[side]["official_checks"] = checks
+        return row
+
+    revised = score("draft", version, draft_trial)
+    if revised is not None and revised["success"]:
+        return {**result, "status": "official_success", "success": True}, revised
+    reason = "The shared replay ended unfinished and the draft has no matching official result."
+    if revised is not None:
+        before = score("parent", parent, original)
+        if before is not None and before["success"]:
+            return {**result, "status": "regression", "reason": "The matched official parent passed and the draft failed."}, None
+        reason = ("The draft and parent both failed matched official runs on this formerly successful task."
+                  if before is not None else "The draft failed and the parent has no matching official result.")
+    return {**result, "reason": reason,
+            "next_action": "review_old_task_outcome_or_defer_without_retesting_targets"}, None
+
+
 def retain_successes(runner, parent, version, protected, checked, out, evidence, trials, *, require_determined=False,
                      replayed_successes=None):
     replayed_successes = replayed_successes or {}
@@ -470,7 +512,6 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
     for key, row in protected.items():
         if key not in checked and key not in replayed_successes:
             by_seed[row["seed"]][row["task_id"]] = row
-    outcomes = defaultdict(int)
     losses, unresolved = {}, {}
     checked_steps = {key: {"status": "official_success", "success": True,
                            **{k: checked[key][k] for k in ("task_id", "seed", "version") if k in checked[key]}}
@@ -479,7 +520,6 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
         original = protected[key]
         checked_steps[key] = {"task_id": original["task_id"], "seed": original["seed"], "status": "unchanged",
                               "first_change": None, "replay_checkpoints": proof["checkpoints"]}
-        outcomes["unchanged"] += 1
     judgments_reused = 0
     for old_seed, group in sorted(by_seed.items()):
         rows = runner.retain(parent, version, group, out / f"local_{old_seed}")
@@ -489,26 +529,56 @@ def retain_successes(runner, parent, version, protected, checked, out, evidence,
             if pair_key(row) != key or row["status"] not in {
                     "unchanged", "same_effect", "valid_alternative", "undetermined", "regression"}:
                 raise ValueError(f"Incomplete local comparison for {key}")
-            outcomes[row["status"]] += 1
             judgments_reused += row.get("reused_local_judgments", 0)
             if row["status"] == "regression":
                 losses[key] = row
             elif row["status"] == "undetermined":
                 unresolved[key] = row
+    official, confirmed = {}, {}
+    if require_determined and not losses and unresolved:
+        trial_scores = {pair_key(row): row for row in trials.values()}
+        for key, row in list(unresolved.items()):
+            # A shared incomplete end is also identifiable in older records lacking its terminal payload.
+            if row.get("first_change", False) is not None or "shared_checkpoints" not in row:
+                continue
+            original = protected[key]
+            folder = out / "protected_official" / str(original["seed"]) / original["task_id"]
+            settled, passed = confirm_shared_stop(runner, parent, version, original, row, trial_scores.get(key), folder)
+            checked_steps[key] = official[key] = settled
+            if passed is not None:
+                confirmed[key] = passed
+                del unresolved[key]
+            elif settled["status"] == "regression":
+                losses[key] = settled
+                del unresolved[key]
+                break
+            else:
+                unresolved[key] = settled
+    outcomes = Counter(row["status"] for key, row in checked_steps.items() if key not in checked)
     evidence.update(protected=len(protected), local_outcomes=dict(outcomes), lost=list(losses),
                     undetermined=list(unresolved), local_feedback=[*losses.values(), *unresolved.values()])
+    if official:
+        evidence["official_protection"] = official
     if judgments_reused:
         evidence["reused_local_judgments"] = judgments_reused
     if replayed_successes:
         evidence["exact_replays_also_used_for_refresh"] = len(replayed_successes)
     if losses:
+        if official.keys() & losses.keys():
+            return False, trials, {}, {**evidence, "protected_results": checked_steps,
+                                      "reason": "official rerun regressed on a protected task",
+                                      "next_action": "inspect_paired_protected_runs_and_revise_draft"}
         return False, trials, {}, {**evidence, "protected_results": checked_steps, "reason": "first step regressed on a protected task",
                                   "next_action": "repair_first_divergent_action_on_protected_task"}
     if require_determined and unresolved:
+        if official.keys() & unresolved.keys():
+            return False, trials, {}, {**evidence, "protected_results": checked_steps,
+                                      "reason": "shared incomplete old task still lacks a verified draft success",
+                                      "next_action": "review_old_task_outcome_or_defer_without_retesting_targets"}
         return False, trials, {}, {**evidence, "protected_results": checked_steps, "reason": "first affected step on a protected task remains unresolved",
                                   "next_action": "settle_protected_prefix_or_defer_without_retesting_target_findings"}
     # Local verdicts never become official successes or replace a complete reference trajectory.
-    return True, trials, {**protected, **checked}, {**evidence, "reason": "verified"}
+    return True, trials, {**protected, **checked, **confirmed}, {**evidence, "reason": "verified"}
 
 
 def matching_successes(rows, query):
@@ -573,7 +643,7 @@ def trace_row(request, origins):
     return origins[origin][request["task"]]
 
 
-def excerpt(read_request, version, origins):
+def excerpt(read_request, version, origins, *, recordings=None):
     start = max(1, int(read_request.get("start", 1)))
     count = max(1, min(120, int(read_request.get("lines", 20))))
     trial = read_request.get("trial")
@@ -608,6 +678,20 @@ def excerpt(read_request, version, origins):
     if read_request.get("index") == "repair_history":
         from optimizer_repair_history import search_reviews
         return search_reviews(read_request, origins["repair_history"], start, count)
+    if read_request.get("index") == "findings":
+        findings = origins["findings"]
+        if key := read_request.get("finding"):
+            return evidence_page(read_request, json.dumps(findings[key], ensure_ascii=False, indent=2))
+        rows = list(findings.values())
+        content = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows[start - 1:start - 1 + count])
+        return evidence_page(read_request, content, more_lines=start + count if start + count <= len(rows) else None)
+    if read_request.get("index") == "source_changes":
+        resource = read_request["resource"]
+        if symbol := read_request.get("symbol"):
+            content = origins["source_definitions"][resource][symbol]
+        else:
+            content = origins["source_changes"][resource]
+        return evidence_page(read_request, content, size=8000)
     if read_request.get("index") == "verification":
         record = read(path if trial is not None else origins["verifications"][read_request["draft"]])
         for key in ("section", "entry", "field"):
@@ -639,7 +723,10 @@ def excerpt(read_request, version, origins):
     else:
         row = trace_row(read_request, origins)
         lines = []
-        for n, event in training_trace(Path(row["folder"]).parent, row["task_id"]):
+        trace = (recordings or {}).get((row["folder"], row["task_id"]))
+        if trace is None:
+            trace = training_trace(Path(row["folder"]).parent, row["task_id"])
+        for n, event in trace:
             if n >= start + count:
                 more_lines = start + count
                 break
@@ -679,7 +766,7 @@ def remembered_evidence(windows, latest):
     return {"index": index, "excerpts": excerpts}
 
 
-def inspect_windows(requests, path, code, draft_code, origins, windows):
+def inspect_windows(requests, path, code, draft_code, origins, windows, *, recordings=None):
     known_by_id = {window["id"]: key for key, window in windows.items()}
     sources, keys = [], []
     for req in requests:
@@ -703,7 +790,7 @@ def inspect_windows(requests, path, code, draft_code, origins, windows):
                 elif key in windows and req.get("index") != "successes":
                     output.append(windows[key])
                 else:
-                    output.append(excerpt(req, source, origins))
+                    output.append(excerpt(req, source, origins, recordings=recordings))
             except (KeyError, IndexError, TypeError, ValueError, OSError) as exc:
                 output.append({"request": req, "error": str(exc)})
         return output
@@ -778,8 +865,23 @@ def preview_edits(runner, parent, version, message, origins):
             "prefix_comparisons": comparisons}
 
 
-def saved_preview(root, path, runner, parent, version, message, origins):
-    preview = saved_feedback(path, lambda: preview_edits(runner, parent, version, message, origins))
+def saved_preview(root, path, runner, parent, version, message, origins, *, current=None):
+    from optimizer_impact import preview_impact
+
+    impact_dir = path.parent / "preview_impact"
+
+    def compare():
+        preview = preview_edits(runner, parent, version, message, origins)
+        if current is not None:
+            preview["batch_impact"] = preview_impact(root, runner.archive, version, current, impact_dir)
+        return preview
+
+    preview = saved_feedback(path, compare)
+    impact_file = impact_dir / "impact.json"
+    if "batch_impact" in preview and impact_file.is_file():
+        ref = impact_file.relative_to(root / "rounds").as_posix()
+        origins["trial_files"][ref] = impact_file
+        preview["batch_impact"]["read"] = {"index": "verification", "trial": ref}
     ref = path.relative_to(root / "rounds").as_posix()
     origins["trial_files"][ref] = path
     return {**preview, "read": {"index": "verification", "trial": ref}}
@@ -813,7 +915,7 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
         eligible.clear()
         reason = f"No untried {workflow.required_kind} finding on the current successful traces"
     chosen, confirmed = parent, {}
-    focus, used, drafts = None, list(workflow.components_used) if workflow else [], 0
+    focus, draft_components, drafts = None, [], 0
     draft_limit = limits.get("drafts", limits["turns"])
     reads_used = probes_used = 0
     references = dict(protected)
@@ -844,6 +946,13 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                 "completed_training_stages": len(visible_stages), "resources": list(RESOURCES), "symbols": source_index(code)}
         if workflow:
             info["reviewed_findings"] = workflow.findings
+            if workflow.carried_categories:
+                info["carried_categories"] = workflow.carried_categories
+                carried = {key for group in workflow.carried_categories for key in group["members"]}
+                fields = ("task", "operation", "cause", "expected", "kind", "error_family", "failure_site", "start", "end")
+                info["reviewed_findings"] = {
+                    key: ({field: finding[field] for field in fields if field in finding}
+                          if key in carried else finding) for key, finding in workflow.findings.items()}
             for stage in visible_stages:
                 for ref in stage.get("trial_records", ()):
                     trial_files[ref] = root / "rounds" / ref
@@ -871,13 +980,15 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                        "trial_files": trial_files}
             if workflow and not efficiency:
                 origins["repair_history"] = workflow.repair_history
+            if workflow:
+                origins["findings"] = workflow.findings
             if workflow and not efficiency and workflow.incoming_feedback:
                 origins["incoming"] = workflow.incoming_feedback.get("by_version", {})
             remaining = {"turns_including_this": max(0, limits["turns"] - turn + 1)}
             for name, consumed in (("reads", reads_used), ("probes", probes_used), ("drafts", drafts)):
                 if name in limits:
                     remaining[name] = limits[name] - consumed
-            payload = {**info, "turn": turn, "focus": focus, "components_used": used, "drafts_used": drafts,
+            payload = {**info, "turn": turn, "focus": focus, "components_used": draft_components, "drafts_used": drafts,
                        "latest_verification": last_feedback, "last_draft": latest_edit,
                        "draft_history": attempts, "evidence_so_far": remembered_evidence(windows, reply_data),
                        "work_this_turn": turn_work(turn, limits["turns"], focus, pending, last_trial_turn),
@@ -1009,7 +1120,7 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                                  "next_actions": {k: verdicts[k].get("next_action") for k in
                                                   last_feedback.get("unresolved_findings", ())},
                                  "lost": last_feedback.get("lost", []), "undetermined": last_feedback.get("undetermined", []),
-                                 "next_action": "supply_new_cited_evidence_or_revise_or_defer"}
+                                 "next_action": last_feedback.get("next_action", "supply_new_cited_evidence_or_revise_or_defer")}
                         if recheck in attempted_rechecks:
                             reason = "same draft and verification request already tried"
                             save(out / f"repeated_check_{turn:02d}.json", {"error": reason, "previous_result": prior})
@@ -1073,13 +1184,15 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                         focus = {**focus, "merge": message["merge"]}
                     drafts += 1
                     version = f"{batch}_{phase}_{drafts}"
-                    used = materialize(root / "versions" / source, root / "versions" / version, message["edits"],
-                                       message["components"], used)
+                    roles = materialize(root / "versions" / parent, root / "versions" / version, message["edits"],
+                                        message["components"], base=root / "versions" / source)
                     if probes or action == "preview":
                         probes_used += len(probes)
                         preview = saved_preview(root, out / f"draft_{drafts}" / "preview.json",
-                                                runner, parent, version, message, origins)
+                                                runner, parent, version, message, origins,
+                                                current=sources["current"] if workflow else None)
                         reply_data.append(preview)
+                    draft_components = roles
                     pending = {"number": drafts, "version": version, "proposal": message}
                     proposals[version] = {"base": source, "version": version, "proposal": message}
                     latest_edit = {"version": version, "base": source, "turn": turn,
@@ -1178,6 +1291,12 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                     "draft": dict(draft_rows),
                     "protected": {k: references[k] for k in last_feedback.get("protected_results", {}) if k in references},
                 }
+                for key, comparison in last_feedback.get("official_protection", {}).items():
+                    source_rows["protected"][key] = references[key]
+                    for side, origin in (("parent", "current"), ("draft", "draft")):
+                        result = comparison["official_trials"].get(side, {})
+                        if "folder" in result:
+                            source_rows[origin][key] = result
                 if last_feedback["reason"] == "candidate could not run":
                     runs = trial_dir / "targets" / "runs"
                     for task in focus["targets"]:
@@ -1220,7 +1339,7 @@ def run_category(root, batch, phase, parent, current, initial, history, protecte
                 and c.get("output_tokens") is not None]
     decision = {"version": chosen, "parent": parent, "outcome": "accepted" if chosen != parent else "unchanged",
                 "reason": reason, "focus": focus,
-                "components": used, "drafts": drafts, "draft_history": attempts, "confirmed": confirmed,
+                "components": draft_components, "drafts": drafts, "draft_history": attempts, "confirmed": confirmed,
                 "failed_preparations": preparation_failures,
                 "sol_usage": {"calls": len(calls), "reads": reads_used, "probes": probes_used, "drafts": drafts,
                               "input": sum(c["input_tokens"] for c in measured),

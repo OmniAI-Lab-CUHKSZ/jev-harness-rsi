@@ -134,8 +134,6 @@ def line_roles(name, source):
 
 
 def changed_roles(name, old, new):
-    if name.startswith("catalog."):
-        return {name.split(".")[1]} if old != new else set()
     before, after = line_roles(name, old), line_roles(name, new)
     roles = set()
     for tag, i, j, k, m in SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False).get_opcodes():
@@ -164,22 +162,21 @@ def validate_skill_rules(skills):
             raise ValueError(f"Skill rule {name} needs text up to {SKILL_TEXT_LIMIT} characters")
 
 
-def materialize(parent, destination, edits, declared, used):
-    """Build each draft from the phase parent. Count changed responsibilities across this phase's drafts."""
+def materialize(parent, destination, edits, declared, *, base=None):
+    """Apply edits to the parent or a draft, then count the resulting patch against the parent."""
     if not isinstance(declared, list) or not declared or not set(declared) <= ROLES:
         raise ValueError("Declare the online components changed by this draft")
+    base = parent if base is None else base
     changes = {}
     for edit in edits:
         name = edit["resource"]
-        source = changes[name] if name in changes else resource_text(parent, name)
+        source = changes[name] if name in changes else resource_text(base, name)
         old, new = edit["old"], edit["new"]
         if not old or source.count(old) != 1:
             raise ValueError(f"Edit needs one unambiguous original excerpt in {name}")
         changes[name] = source.replace(old, new, 1)
-    inferred = set()
-    catalog = read(parent / "catalog.json")
+    catalog = read(base / "catalog.json")
     for name, source in changes.items():
-        inferred.update(changed_roles(name, resource_text(parent, name), source))
         if name.startswith("catalog."):
             value = json.loads(source)
             if not isinstance(value, dict):
@@ -189,14 +186,22 @@ def materialize(parent, destination, edits, declared, used):
                 value.setdefault("rules", {})
                 validate_skill_rules(value)
             catalog[section] = value
+    original_catalog = read(parent / "catalog.json")
+    inferred = {name for name in ("programs", "skills") if catalog.get(name) != original_catalog.get(name)}
+    sources = {name: changes[name] if name in changes else resource_text(base, name) for name in FILES}
+    for name, source in sources.items():
+        if base == parent and name not in changes:
+            continue
+        before = resource_text(parent, name)
+        if before != source:
+            inferred.update(changed_roles(name, before, source))
     if not inferred:
-        raise ValueError("Draft has no component changes")
-    roles = set(used) | set(declared) | inferred
+        raise ValueError("Draft has no component changes relative to the category parent")
+    roles = set(declared) | inferred
     if len(roles) > 3:
-        raise ValueError("More than three components in this optimization phase: " + ", ".join(sorted(roles)))
+        raise ValueError("More than three components in this draft relative to the category parent: " + ", ".join(sorted(roles)))
     destination.mkdir(parents=True, exist_ok=True)
-    for name in FILES:
-        source = changes.get(name)
-        (destination / name).write_text(resource_text(parent, name) if source is None else source, encoding="utf8")
+    for name, source in sources.items():
+        (destination / name).write_text(source, encoding="utf8")
     save(destination / "catalog.json", catalog)
     return sorted(roles)

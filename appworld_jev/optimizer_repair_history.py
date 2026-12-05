@@ -7,6 +7,20 @@ from collections import Counter, defaultdict
 from optimizer_tools import evidence_page
 
 
+def carry_categories(previous_reviews, previous_groups, reviews):
+    """Keep the earlier grouping only for the same reviewed findings on the same recording."""
+    unchanged = set()
+    for task, review in reviews.items():
+        previous = previous_reviews.get(task)
+        if previous is None or not all(key in previous and previous[key] == review.get(key)
+                                       for key in ("folder", "seed", "version")):
+            continue
+        earlier = {finding["id"]: finding for finding in previous["findings"]}
+        unchanged.update(finding["id"] for finding in review["findings"] if earlier.get(finding["id"]) == finding)
+    return [{**group, "members": members} for group in previous_groups
+            if (members := [key for key in group["members"] if key in unchanged])]
+
+
 def record_review(batch, phase, task, row, review):
     return {"case": f"{batch}/{phase}/{task}", "batch": batch, "phase": phase, "task": task,
             "instruction": row["instruction"], "version": review.get("version", row["version"]),

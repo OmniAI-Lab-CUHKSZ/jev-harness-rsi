@@ -35,6 +35,10 @@ Return {"action":"decide","index":0,"reason":"short explanation citing public li
 For a corrected repair cite "witness_ref" for a candidate receipt, or "witness_line" for an actual
 candidate operation or control event. A replay at the cited site may prove a corrected choice, handoff
 or binding registration.
+When judging work state or writeback, a recorded Jev decision request can establish the facts Jev received.
+Use the evidence level in the criterion. A recorded Jev choice establishes the chosen branch. A dispatched
+operation establishes the arguments it bound, even if the API later failed. Neither establishes a successful
+effect. For a result or write, cite the executed call with its response, the program output, or the actual effect.
 Use "witness_replay_step" with the one-based index in candidate_steps. A next checkpoint is a pending
 request or termination. When matching_executed_call is available, check that actual candidate call,
 its inputs and receipt. Cite its candidate line to establish the executed result.
@@ -70,7 +74,7 @@ def trace_reader(parent, candidate):
             line, event = index.by_ref.get(ref, (None, None))
         else:
             event = index.events.get(line)
-        visible = public_event(event) if event and event["event"] != "model" else None
+        visible = public_event(event) if event and (event["event"] != "model" or event.get("operation") == "decide") else None
         if visible is None:
             return {"side": side, "line": line, "ref": ref, "status": "public record unavailable"}
         address = {"side": side, "line": line}
@@ -97,6 +101,7 @@ def trace_reader(parent, candidate):
 
 TRACE_READS = ('Request related reads together. Each uses {"side":"parent" or "candidate", "ref":"r1" or "line":25}. '
                'For list receipts add optional "fields":["id","score"] and zero-based row "offset". '
+               'A recorded Jev decision line provides its supplied state, question, options and skill. '
                'Large values have a next_read by char_offset; next_rows advances a list receipt. '
                'Only public observed records are available.')
 
@@ -129,11 +134,8 @@ class SolJudge:
                     decision = validate(decision)
                     if "invalid_witness" in decision and turn < turns:
                         supplement.append({"invalid_witness": decision["invalid_witness"],
-                                           "feedback": "This citation does not identify an observed candidate result "
-                                           "or an eligible replayed control step. Reconsider the same question. Cite "
-                                           "the actual candidate line or ref if it proves the criterion, otherwise "
-                                           "return a negative or insufficient-evidence verdict."})
-                        decision = None
+                                           "feedback": decision.get("witness_problem",
+                                                                    "The cited evidence was unsupported.")})
                         continue
                 break
             if lookup and turn == 1 and reply.get("action") == "inspect" and isinstance(reply.get("reads"), list):
@@ -202,9 +204,17 @@ def finish_retention_judgment(record, judge, out):
     decision = judge.judge(pending["request"], out, unknown=2, lookup=lookup,
                            read_help=help_text)
     result = {k: v for k, v in record.items() if k != "pending_judgment"}
-    if decision["index"] != 0:
+    status = ("valid_alternative", "regression", "undetermined")[decision["index"]]
+    if record.get("program_verdict") == "regression":
+        step, effect = pending["evidence"]["draft"]
+        if step == "end" and effect.get("error"):
+            status = "regression"
+            result["reason"] = "The recorded draft terminated with an execution error at the first difference."
+        elif status == "undetermined":
+            status = "regression"
+    if status != "valid_alternative":
         result["examined_prefix"] = pending
-    return {**result, "status": ("valid_alternative", "regression", "undetermined")[decision["index"]],
+    return {**result, "status": status,
             "local_judgments": record["local_judgments"] + 1, "judge": decision}
 
 
