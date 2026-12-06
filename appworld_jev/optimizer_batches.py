@@ -13,6 +13,9 @@ from optimizer_tools import SPLIT, read
 
 
 PROTOCOL_NAME = "batch30"
+BATCH_SIZE = 30
+ORIGINAL_BATCH_COUNT = 6
+DEFAULT_BATCH_COUNT = 8
 REPAIR_STAGES = ("repair_1", "repair_2", "repair_3")
 STAGES = (*REPAIR_STAGES, "efficiency")
 STAGE_TURNS = 30
@@ -24,6 +27,24 @@ EFFICIENCY_SLOTS = ("consolidation", "consolidation", "saving")
 
 def category_phases(stage, count):
     return [stage, *(f"{stage}_category_{number}" for number in range(2, count + 1))]
+
+
+def extend_training(plan, split, batch_count=DEFAULT_BATCH_COUNT):
+    """Append batches of whole scenarios from the project's development pool."""
+    extra = batch_count - len(plan["batches"])
+    if extra <= 0:
+        return
+    roles = split["scenarios"]
+    instances = split["instances_per_scenario"]
+    scenes_per_batch = plan["batch_size"] // len(instances)
+    rng = random.Random(plan["shuffle_seed"])
+    scenes = rng.sample(sorted(roles["development_only"]), extra * scenes_per_batch)
+    for i in range(0, len(scenes), scenes_per_batch):
+        tasks = [f"{scene}_{instance}" for scene in scenes[i:i + scenes_per_batch] for instance in instances]
+        rng.shuffle(tasks)
+        plan["batches"].append(tasks)
+    roles["train"] = sorted(roles["train"] + scenes)
+    roles["development_only"] = sorted(set(roles["development_only"]) - set(scenes))
 
 
 def initialize_batches(root, catalog, returns, seed, *, source=None, history=None, pooled_repairs=False,
@@ -40,30 +61,22 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
     roles["train"] = sorted(roles["train"] + extra)
     roles["development_only"] = sorted(set(roles["development_only"]) - set(extra))
     tasks = ids_for(split, "train")
-    if len(set(tasks)) != 180 or len(tasks) != 180:
+    base_count = BATCH_SIZE * ORIGINAL_BATCH_COUNT
+    if len(set(tasks)) != base_count or len(tasks) != base_count:
         raise ValueError("The six training batches require 180 different tasks")
     random.Random(seed).shuffle(tasks)
     source = source or DEFAULT_VERSION
-    initialize(root, catalog, returns, seed, source=source)
-    (root / "sol_instructions.md").write_text(
-        "\n\n".join((REVIEW, EFFICIENCY_REVIEW, INSTRUCTIONS + EFFICIENCY_CONSOLIDATION)) + "\n", encoding="utf8")
-    save(root / "split.json", split)
-    if history:
-        old = read(history)
-        past = old.get("confirmed", old)
-        for row in past.values():
-            if row["task_id"] not in tasks or not row["success"]:
-                raise ValueError("Prior references must be official successes in the project training pool")
-        save(root / "prior_successes.json", past)
     stages = (*REPAIR_STAGES[:2], "efficiency") if pooled_repairs else STAGES
     turns = 25 if pooled_repairs else STAGE_TURNS
     plan = {"protocol": PROTOCOL_NAME, "model": MODEL, "effort": EFFORT,
-         "shuffle_seed": seed, "execution_seed": 20261119, "batch_size": 30,
+         "shuffle_seed": seed, "execution_seed": 20261119, "batch_size": BATCH_SIZE,
          "start_source": str(source.resolve()), "limits": {stage: {"turns": turns} for stage in stages},
-         "batches": [tasks[i:i+30] for i in range(0, 180, 30)], "tail": [],
+         "batches": [tasks[i:i + BATCH_SIZE] for i in range(0, base_count, BATCH_SIZE)], "tail": [],
          "evaluation": {k: ids_for(split, k) for k in ("validation_normal", "test_normal", "test_challenge")}}
-    if batch_count is not None:
-        plan["batches"] = plan["batches"][:batch_count]
+    if batch_count is None:
+        batch_count = ORIGINAL_BATCH_COUNT if pooled_repairs else DEFAULT_BATCH_COUNT
+    extend_training(plan, split, batch_count)
+    plan["batches"] = plan["batches"][:batch_count]
     if dev_scenarios is not None:
         dev = ids_for(split, "validation_normal")
         scenes = sorted({task.rsplit("_", 1)[0] for task in dev})
@@ -73,12 +86,25 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
     if pooled_repairs:
         plan["repair_turns"] = 50
     else:
+        plan["adaptive_review_from_batch"] = 1
         plan["category_turns"] = CATEGORY_TURNS
         plan["merge_min_scenarios"] = 2
         plan["repair_categories_per_stage"] = REPAIR_CATEGORIES_PER_STAGE
         plan["efficiency_categories_per_stage"] = EFFICIENCY_CATEGORIES_PER_STAGE
         plan["efficiency_slots"] = list(EFFICIENCY_SLOTS)
         plan["merge_retry_first_batch"] = 1
+    initialize(root, catalog, returns, seed, source=source)
+    (root / "sol_instructions.md").write_text(
+        "\n\n".join((REVIEW, EFFICIENCY_REVIEW, INSTRUCTIONS + EFFICIENCY_CONSOLIDATION)) + "\n", encoding="utf8")
+    save(root / "split.json", split)
+    if history:
+        old = read(history)
+        past = old.get("confirmed", old)
+        training = set(ids_for(split, "train"))
+        for row in past.values():
+            if row["task_id"] not in training or not row["success"]:
+                raise ValueError("Prior references must be official successes in the project training pool")
+        save(root / "prior_successes.json", past)
     save(root / "plan.json", plan)
 
 
@@ -88,6 +114,7 @@ class ServiceTrials:
     def __init__(self, root, archive, services, *, semantic_judge=None):
         self.root, self.archive, self.services = root, archive, Path(services)
         self.semantic_judge = semantic_judge
+        self.adaptive_review = False
 
     def endpoints(self):
         from optimizer_campaign import NativeTrials
@@ -101,7 +128,8 @@ class ServiceTrials:
                 continue  # An owner may still be writing the newly started endpoint.
             key = (entry["node"], int(entry["port"]))
             endpoints[key] = (NativeTrials(self.root, self.archive, key[0], str(key[1]),
-                                           semantic_judge=self.semantic_judge), entry["max_num_seqs"])
+                                           semantic_judge=self.semantic_judge,
+                                           adaptive_review=self.adaptive_review), entry["max_num_seqs"])
         return endpoints
 
     def dispatch(self, tasks, call, *, on_result=None):
@@ -126,9 +154,12 @@ class ServiceTrials:
                         on_result(task, results[task])
         return {t: results[t] for t in sorted(results)}
 
-    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None, on_result=None):
+    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None, on_result=None,
+            execution_settings=None):
         def run_one(lane, task):
             options = {"prefix_references": {task: prefix_references[task]}} if prefix_references and task in prefix_references else {}
+            if execution_settings is not None:
+                options["execution_settings"] = execution_settings
             return lane.run(version, [task], seed, out / task, references, **options)[task]
 
         return self.dispatch(tasks, run_one, on_result=on_result)
@@ -231,7 +262,7 @@ def refresh(root, runner, before, decision, stage_dir, *, on_result=None):
 
 def train_batches(root, plan, runner, provider, through=None):
     from optimizer_batch_verify import BatchWorkflow
-    from optimizer_campaign import paired_outcomes, run_phase, score, successes
+    from optimizer_campaign import NativeTrials, paired_outcomes, run_phase, score, successes
     from optimizer_incoming import incoming_feedback
     from optimizer_repair_history import carry_categories, previous_repairs, record_review, repair_outcomes, repair_selection
     from optimizer_review import REVIEW_WORKERS, review_all, review_queue
@@ -239,6 +270,7 @@ def train_batches(root, plan, runner, provider, through=None):
     repair_stages = tuple(stage for stage in REPAIR_STAGES if stage in plan["limits"])
     stages = (*repair_stages, "efficiency")
     merge_retry_first_batch = plan.get("merge_retry_first_batch")
+    review_from = plan.get("adaptive_review_from_batch")
     version = "start"
     protected = read(root / "prior_successes.json") if (root / "prior_successes.json").is_file() else {}
     history = {r["task_id"]: r for r in protected.values()}
@@ -247,6 +279,8 @@ def train_batches(root, plan, runner, provider, through=None):
     for i, tasks in enumerate(plan["batches"], 1):
         if through is not None and i > through:
             break
+        if isinstance(runner, (NativeTrials, ServiceTrials)):
+            runner.adaptive_review = review_from is not None and i >= review_from
         batch = f"b{i:02}"
         folder = root / "rounds" / batch
         initial_path = folder / "initial/rows.json"

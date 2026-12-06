@@ -11,6 +11,7 @@ from pathlib import Path
 from queue import Empty, Queue
 
 from active_version import DEFAULT_RETURNS, DEFAULT_VERSION
+from adaptive_choice import AdaptiveChoice
 from mine import write
 from optimizer_tools import ARCHIVE
 
@@ -20,7 +21,7 @@ def load(path):
 
 
 def timed_backend(backend):
-    class TimedBackend(backend):
+    class TimedBackend(AdaptiveChoice, backend):
         def execute_task(self, library):
             # Pure-Python candidate/feedback loops may never reach a model or API deadline check.
             add = self.trace.add
@@ -47,6 +48,8 @@ def main():
     p.add_argument("--node", default="node04")
     p.add_argument("--seed", type=int, default=20261119, help="task and generation seed for this run")
     p.add_argument("--version-dir", type=Path, help=f"online component source (new semantic runs use {DEFAULT_VERSION.name})")
+    p.add_argument("--step-review-threshold", type=float)
+    p.add_argument("--step-review-thinking-budget", type=int, default=256)
     replay_args = p.add_mutually_exclusive_group()
     replay_args.add_argument("--replay-index", type=Path, help="successful training retention references, keyed by task id")
     replay_args.add_argument("--trial-replay-index", type=Path, help="scored training references for a draft or refresh")
@@ -105,6 +108,9 @@ def main():
             "history_chars",
         )
     }
+    if args.step_review_threshold is not None:
+        settings.update(step_review_threshold=args.step_review_threshold,
+                        step_review_thinking_budget=args.step_review_thinking_budget)
     sample = load(args.out / "sample.json")["tasks"]
     catalog_path = args.out / "catalog.json"
     if args.arm == "semantic" and args.version_dir and not catalog_path.is_file():

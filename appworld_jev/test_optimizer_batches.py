@@ -614,17 +614,24 @@ class BatchTests(unittest.TestCase):
                     result = impact_case(stream, rows[task], read(public))
                     self.assertTrue(result["reuse"], result)
 
-    def test_plan_has_six_disjoint_batches_and_held_out_scenarios(self):
+    def test_plan_has_eight_disjoint_batches_and_held_out_scenarios(self):
         plan = self.initialize()
-        self.assertEqual([len(b) for b in plan["batches"]], [30] * 6)
+        self.assertEqual([len(b) for b in plan["batches"]], [30] * 8)
         tasks = sum(plan["batches"], [])
-        self.assertEqual(len(set(tasks)), 180)
+        self.assertEqual(len(set(tasks)), 240)
         scenes = {t.rsplit("_", 1)[0] for t in tasks}
+        earlier = {t.rsplit("_", 1)[0] for t in tasks[:180]}
+        for batch in plan["batches"][6:]:
+            fresh = {t.rsplit("_", 1)[0] for t in batch}
+            self.assertEqual(len(fresh), 10)
+            self.assertTrue(fresh.isdisjoint(earlier))
+            earlier.update(fresh)
         for held_out in plan["evaluation"].values():
             self.assertTrue(scenes.isdisjoint(t.rsplit("_", 1)[0] for t in held_out))
         self.assertEqual(plan["limits"], {s: {"turns": 30} for s in STAGES})
         self.assertEqual(plan["category_turns"], 10)
         self.assertEqual(plan["merge_min_scenarios"], 2)
+        self.assertEqual(plan["adaptive_review_from_batch"], 1)
 
     def test_default_cli_uses_the_bundled_starting_harness(self):
         from optimizer_campaign import main

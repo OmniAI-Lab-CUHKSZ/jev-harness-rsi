@@ -62,15 +62,20 @@ class PrefixModel:
         self.observe(self.executor.trace.events)
         if self.change is None:
             old = self.history[self.index] if self.index < len(self.history) else {}
-            if (old.get("event") == "model" and old["operation"] == operation
-                    and equal(old["request"], values) and "error" not in old["response"]):
-                self.index += 1
-                self.reused += 1
-                response = old["response"]
-                self.reused_tokens += response.get("input_tokens", 0) + response.get("output_tokens", 0)
-                if operation == "decide":
-                    self.reused_tokens += response.get("readout_tokens", 0)
-                return deepcopy(response)
+            if old.get("event") == "model" and old["operation"] == operation:
+                recorded, response = old["request"], old["response"]
+                if operation == "decide" and response.get("thinking_used"):
+                    # The runtime annotates the recorded request after the worker has returned.
+                    from jev_harness.trace_comparison import recorded_requests
+
+                    _, _, recorded, _ = next(recorded_requests([old]))
+                if equal(recorded, values) and "error" not in response:
+                    self.index += 1
+                    self.reused += 1
+                    self.reused_tokens += response.get("input_tokens", 0) + response.get("output_tokens", 0)
+                    if operation == "decide":
+                        self.reused_tokens += response.get("readout_tokens", 0)
+                    return deepcopy(response)
             self.change = f"changed {operation} request at trace line {len(self.executor.trace.events) + 1}"
         self.fresh += 1
         return self.live.request(operation, **values)

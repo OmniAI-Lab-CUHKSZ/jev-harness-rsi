@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from adaptive_choice import AdaptiveChoice, review_settings
 from optimizer_tools import read
 
 
@@ -31,7 +32,7 @@ def decide_from_receipts(model, task, instruction, observations, functions, libr
                 raise DecisionObserved
             return event
 
-    class ProbeHarness(SemanticReceiptHarness):
+    class ProbeHarness(AdaptiveChoice, SemanticReceiptHarness):
         def initialize_native(self, native_library):
             super().initialize_native(native_library)
             self.observed = list(observations)
@@ -83,7 +84,7 @@ def decide_from_receipts(model, task, instruction, observations, functions, libr
     return result
 
 
-def live_decision(archive, service, task, instruction, observations, library):
+def live_decision(archive, service, task, instruction, observations, library, *, execution_settings):
     from jev_harness.transport import Worker
 
     node, port = service
@@ -92,6 +93,7 @@ def live_decision(archive, service, task, instruction, observations, library):
     configured = read(archive / "configuration.json")["execution"]
     settings = {k: configured[k] for k in ("max_calls", "output_budget", "generation_tokens", "api_budget",
                 "timeout_seconds", "thinking_budget", "generation_thinking", "history_chars") if k in configured}
+    settings.update(review_settings(execution_settings))
     functions = read(archive / "offline/public_functions.json")
     with TemporaryDirectory(prefix="appworld-jev-choice-") as tmp:
         worker = Worker(cfg, Path(tmp) / "model.stderr.log")

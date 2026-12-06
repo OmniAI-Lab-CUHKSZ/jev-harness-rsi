@@ -99,7 +99,11 @@ def version_worker(pipe, directory, archive, returns, watch=None):
 
     # This private worker loads a single version. Use its normal run entry point and observe its trace.
     runtime.Trace = StepTrace
+    from adaptive_choice import AdaptiveChoice
     from semantic_harness import SemanticReceiptHarness
+
+    class ReplayHarness(AdaptiveChoice, SemanticReceiptHarness):
+        pass
 
     watched_lines = {}
     if watch:
@@ -126,7 +130,7 @@ def version_worker(pipe, directory, archive, returns, watch=None):
         calls.clear()
         choice = None
         try:
-            engine = SemanticReceiptHarness(Channel(), Channel(), **settings)
+            engine = ReplayHarness(Channel(), Channel(), **settings)
             if recorded:
                 # Account setup is redacted from public recordings. The live prefix uses normal sessions.
                 if type(engine).session_token is not NativeAssembly.session_token:

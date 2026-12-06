@@ -15,6 +15,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from active_version import DEFAULT_HISTORY, DEFAULT_RETURNS, DEFAULT_VERSION
+from adaptive_choice import review_settings
 from optimizer_sol import (BudgetSpent, EFFORT, FILES, LIMITS, MODEL, RESOURCES, ResponsesSol,
                            budgeted_turn, materialize, phase_kind, phase_limits, resource_text, save)
 from optimizer_tools import (ARCHIVE, SPLIT, TRAINING_SPLIT_ENV, compact_value, evidence_page, execution_highlights, official_check_summary,
@@ -226,16 +227,22 @@ def probe_prefix(root, archive, version, row, request, *, service=None):
 
 
 class NativeTrials:
-    def __init__(self, root, archive, node, ports, *, semantic_judge=None):
+    def __init__(self, root, archive, node, ports, *, semantic_judge=None, adaptive_review=False):
         self.root, self.archive, self.node, self.ports = root, archive, node, ports
         self.semantic_judge = semantic_judge
+        self.adaptive_review = adaptive_review
 
-    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None):
+    def run(self, version, tasks, seed, out, references=None, *, prefix_references=None, execution_settings=None):
         tasks = sorted(set(tasks))
         if not tasks:
             return {}
         out.mkdir(parents=True, exist_ok=True)
         spec = {"tasks": tasks, "version": version, "seed": seed, "replay": bool(references)}
+        if execution_settings is None and self.adaptive_review:
+            execution_settings = read(self.archive / "configuration.json")["execution"]
+        review = review_settings(execution_settings or {})
+        if review:
+            spec["step_review"] = review
         if prefix_references:
             prefixes = {t: prefix_references[t]["folder"] for t in tasks if t in prefix_references}
             if prefixes:
@@ -260,6 +267,9 @@ class NativeTrials:
             cmd = [sys.executable, str(HERE / "run_pilot.py"), "--version-dir", str(source), "--arm", "semantic",
                    "--out", str(out), "--archive-root", str(self.archive), "--seed", str(seed),
                    "--node", self.node, "--ports", self.ports]
+            if review:
+                cmd.extend(["--step-review-threshold", str(review["step_review_threshold"]),
+                            "--step-review-thinking-budget", str(review["step_review_thinking_budget"])])
             if references:
                 index = out / "replay_index.json"
                 save(index, {t: references[t]["folder"] for t in tasks})
@@ -464,6 +474,8 @@ def verify(phase, runner, parent, version, current, protected, targets, out, *, 
 
 
 def confirm_shared_stop(runner, parent, version, original, comparison, draft_trial, out):
+    from optimizer_batches import ServiceTrials
+
     task, seed = original["task_id"], original["seed"]
     official = {}
     result = {**comparison, "official_trials": official}
@@ -476,7 +488,9 @@ def confirm_shared_stop(runner, parent, version, original, comparison, draft_tri
 
         if not matches(row):
             try:
-                row = runner.run(expected_version, [task], seed, out / side).get(task)
+                options = ({"execution_settings": original["conditions"][1]}
+                           if isinstance(runner, (NativeTrials, ServiceTrials)) else {})
+                row = runner.run(expected_version, [task], seed, out / side, **options).get(task)
             except CandidateError as error:
                 official[side] = {"version": expected_version, "status": "execution_error", "error": str(error)}
                 return None
@@ -1431,6 +1445,12 @@ def paired_outcomes(start, candidate):
 
 
 def evaluate(root, plan, runner, command):
+    from optimizer_batches import ServiceTrials
+
+    native = isinstance(runner, (NativeTrials, ServiceTrials))
+    if native:
+        # Compare every candidate on Dev and Test with the same execution policy.
+        runner.adaptive_review = plan.get("adaptive_review_from_batch") is not None
     if command == "dev":
         candidates = read(root / "trained.json")["candidates"]
         scores, paired = {}, {}
@@ -1443,10 +1463,12 @@ def evaluate(root, plan, runner, command):
                 batch = f"b{i:02d}"
                 folder = root / "rounds" / batch
                 incoming = read(folder / "initial" / "rows.json")
-                starting = runner.run("start", tasks, plan["execution_seed"], root / "incoming" / batch)
+                entry = next(iter(incoming.values()))
+                options = {"execution_settings": entry["conditions"][1]} if native else {}
+                starting = runner.run("start", tasks, plan["execution_seed"], root / "incoming" / batch, **options)
                 comparisons[batch] = {"start": score(starting), "incoming": score(incoming),
                                       "paired": paired_outcomes(starting, incoming),
-                                      "incoming_version": next(iter(incoming.values()))["version"]}
+                                      "incoming_version": entry["version"]}
                 save(root / "incoming" / f"{batch}_start.json", starting)
             save(root / "incoming_comparisons.json", comparisons)
         start = dev_rows("start")
@@ -1485,7 +1507,7 @@ def run_experiment(root, plan, runner, provider_factory=ResponsesSol):
 
 
 def main():
-    from optimizer_batches import STAGE_TURNS, initialize_batches
+    from optimizer_batches import DEFAULT_BATCH_COUNT, STAGE_TURNS, initialize_batches
 
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1497,7 +1519,8 @@ def main():
     init.add_argument("--out", type=Path, required=True)
     init.add_argument("--start-version", type=Path, help=f"initial harness source (batch30 default: {DEFAULT_VERSION.name})")
     init.add_argument("--history", type=Path, help="official training successes inherited from the starting version")
-    init.add_argument("--train-batches", type=int, choices=range(1, 7), help="run the first N shuffled training batches")
+    init.add_argument("--train-batches", type=int, choices=range(1, DEFAULT_BATCH_COUNT + 1),
+                      help="run the first N training batches (default: eight)")
     init.add_argument("--dev-scenarios", type=int, choices=range(1, 18),
                       help="compare batch endpoints on N sampled development scenarios, without running Test")
     init.add_argument("--legacy", action="store_true", help="reproduce the earlier two-stage 20-task protocol")

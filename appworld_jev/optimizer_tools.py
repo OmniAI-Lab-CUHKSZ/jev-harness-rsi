@@ -515,7 +515,8 @@ def main():
                                                        synthetic_receipts=receipts)
             output = {**context, "live_choice": live_decision(
                 args.archive_root, args.live_choice, task, context["requirement_used"], observations,
-                {**catalog, "public_returns": read(args.returns)})}
+                {**catalog, "public_returns": read(args.returns)},
+                execution_settings=(result(args.run, args.task) or {}).get("execution_settings", {}))}
         else:
             output = probe(events, args.before, args.binding, catalog, wording=args.wording, get_tool=get_tool,
                            synthetic_receipts=receipts)

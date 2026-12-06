@@ -17,6 +17,7 @@ from optimizer_tools import (compact_value, evidence_page, execution_highlights,
 
 
 REVIEW_WORKERS = 8
+PROVIDER_REVIEW_REFUSAL = "your prompt was flagged as potentially violating our usage policy"
 
 
 def review_reply(answer):
@@ -625,6 +626,7 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     if known_facts:
         origins["source_changes"] = catalogue_changes.get("source_diffs", {})
         origins["source_definitions"] = catalogue_changes.get("source_definitions", {})
+    provider_refused = False
     while True:
         turn += 1
         payload = {**context, "turn": turn, "opened_windows": opened,
@@ -634,7 +636,16 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
             payload["focused_sites"] = dict(sites)
             if reopen_sites:
                 payload["reopen_sites"] = reopen_sites
-        msg = budgeted_turn(provider, out, turn, {"turns": turn}, instructions, payload)
+        try:
+            msg = budgeted_turn(provider, out, turn, {"turns": turn}, instructions, payload)
+        except RuntimeError as error:
+            if PROVIDER_REVIEW_REFUSAL not in str(error).casefold():
+                raise
+            save(out / f"turn_{turn:02d}.json", {"fault": str(error), "reserved": False,
+                                                "input_tokens": None, "output_tokens": None})
+            provider_refused = True
+            findings, none_reason, reused = [], "The provider declined this trajectory review.", 0
+            break
         reopen = []
         reopen_sites = []
         try:
@@ -735,7 +746,9 @@ def review_one(root, batch, phase, row, provider, catalogue, previous=None, *, p
     if known_facts:
         result["reused_recording_evidence"] = previous_stage
         result["reused_opportunities"] = reused
-    if not efficiency:
+    if provider_refused:
+        result["review_status"] = "provider_refused"
+    elif not efficiency:
         if not delivery:
             _, observed = execution_highlights(row, events=events)
             delivery = {"required": row["instruction"], "observed": {k: observed[k] for k in (
