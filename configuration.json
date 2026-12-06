@@ -8,7 +8,7 @@
     "thinking_budget": 256,
     "generation_thinking": true,
     "history_chars": 18000,
-    "step_review_threshold": 0.6,
+    "step_review_threshold": 0.7,
     "step_review_mode": "official_adaptive",
     "step_review_thinking_budget": 256
   }
