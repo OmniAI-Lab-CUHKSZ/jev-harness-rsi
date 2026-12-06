@@ -78,6 +78,7 @@ def initialize_batches(root, catalog, returns, seed, *, source=None, history=Non
         plan["repair_categories_per_stage"] = REPAIR_CATEGORIES_PER_STAGE
         plan["efficiency_categories_per_stage"] = EFFICIENCY_CATEGORIES_PER_STAGE
         plan["efficiency_slots"] = list(EFFICIENCY_SLOTS)
+        plan["merge_retry_first_batch"] = 1
     save(root / "plan.json", plan)
 
 
@@ -237,6 +238,7 @@ def train_batches(root, plan, runner, provider, through=None):
 
     repair_stages = tuple(stage for stage in REPAIR_STAGES if stage in plan["limits"])
     stages = (*repair_stages, "efficiency")
+    merge_retry_first_batch = plan.get("merge_retry_first_batch")
     version = "start"
     protected = read(root / "prior_successes.json") if (root / "prior_successes.json").is_file() else {}
     history = {r["task_id"]: r for r in protected.values()}
@@ -440,6 +442,7 @@ def train_batches(root, plan, runner, provider, through=None):
             )
             slot_queue = list(slots or ())
             can_retry_slots = bool(slots and plan.get("category_turns"))
+            retry_merges_first = can_retry_slots and merge_retry_first_batch is not None and i >= merge_retry_first_batch
             can_replace_repairs = not efficiency and "category_turns" in plan
             accepted_repairs = 0
             phase_count = max_categories
@@ -463,8 +466,9 @@ def train_batches(root, plan, runner, provider, through=None):
                 available = min(remaining, plan.get("category_turns", remaining))
                 if slots:
                     context["required_kind"] = slot_queue.pop(0)
-                    # Each original slot gets a selection and a draft before retries take its budget.
-                    reserved = 2 * max(0, len(slots) - number)
+                    # Leave a selection and a draft for each pending slot.
+                    pending_slots = len(slot_queue) if retry_merges_first else max(0, len(slots) - number)
+                    reserved = 2 * pending_slots
                     available = min(available, max(0, remaining - reserved))
                 context["category_turns"] = available
 
@@ -499,7 +503,11 @@ def train_batches(root, plan, runner, provider, through=None):
                     if accepted_repairs >= max_categories:
                         break
                 if can_retry_slots and not accepted and phases[-1].get("untried_slot_opportunities"):
-                    slot_queue.append(context["required_kind"])
+                    kind = context["required_kind"]
+                    if not retry_merges_first or kind != "consolidation":
+                        slot_queue.append(kind)
+                    elif remaining >= 2 * (len(slot_queue) + 1):
+                        slot_queue.insert(0, kind)
                 if not slots and not accepted:
                     groups = focus["categories"]
                     if len(groups) <= 1:

@@ -1550,6 +1550,50 @@ class BatchTests(unittest.TestCase):
         self.assertNotIn(failed, json.dumps(select))
         self.assertTrue(all("error" in v and "excerpt" not in v for v in draft["requested_evidence"]))
 
+    @patch("optimizer_campaign.run_phase")
+    @patch("optimizer_review.review_all")
+    def test_failed_merges_retry_before_saving_from_the_configured_batch(self, review, phase):
+        plan = self.initialize()
+        plan["batches"] = [tasks[:1] for tasks in plan["batches"][:3]]
+        plan["merge_retry_first_batch"] = 3
+        runner = Mock()
+        runner.run.side_effect = lambda version, tasks, *args: {task: row(task, True, version) for task in tasks}
+
+        def opportunities(root, batch, stage, version, current, *args, **kwargs):
+            if not stage.startswith("efficiency"):
+                return {}
+            task = next(iter(current))
+            kinds = ["consolidation"] * 4 + ["saving"]
+            findings = [dict(id=f"{task}/{n}", kind=kind, cause=f"opportunity {n}", start=n, end=n)
+                        for n, kind in enumerate(kinds, 1)]
+            return {task: dict(findings=findings, calls_outside_budget=0, input_tokens=0, output_tokens=0)}
+
+        def decide(root, batch, stage, parent, current, initial, history, protected, runner, provider,
+                   limits, earlier, *, workflow):
+            decision = dict(parent=parent, version=parent, outcome="unchanged", reason="skip",
+                            focus=None, confirmed={}, sol_usage={"calls": 0})
+            if workflow.efficiency and workflow.has_untried_opportunity():
+                tried = [site for previous in workflow.stage_budget["previous_categories"]
+                         for site in previous.get("member_sites", [])]
+                kind = workflow.required_kind
+                finding = next(f for f in workflow.findings.values()
+                               if f["kind"] == kind and workflow.opportunity_site(f) not in tried)
+                decision["focus"] = dict(focus=finding["cause"], kind=kind, members=[finding["id"]],
+                                         member_sites=[workflow.opportunity_site(finding)])
+                decision["sol_usage"]["calls"] = min(limits["turns"], 2 if kind == "saving" else 10)
+            return decision
+
+        review.side_effect = opportunities
+        phase.side_effect = decide
+        train_batches(self.root, plan, runner, None)
+        old = [("consolidation", 10), ("consolidation", 10), ("saving", 2), ("consolidation", 8)]
+        new = [("consolidation", 10), ("consolidation", 10), ("consolidation", 6),
+               ("consolidation", 2), ("saving", 2)]
+        for batch, expected in (("b01", old), ("b02", old), ("b03", new)):
+            stages = read(self.root / "rounds" / batch / "completed.json")["phases"]
+            actual = [(p["assigned_kind"], p["sol_usage"]["calls"]) for p in stages if "assigned_kind" in p]
+            self.assertEqual(actual, expected)
+
     def test_incoming_feedback_attributes_only_a_confirmed_prefix_and_an_executed_consumer(self):
         from optimizer_incoming import compare_incoming
 
