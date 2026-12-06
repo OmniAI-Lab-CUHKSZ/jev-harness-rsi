@@ -30,21 +30,18 @@ def category_phases(stage, count):
 
 
 def extend_training(plan, split, batch_count=DEFAULT_BATCH_COUNT):
-    """Append batches of whole scenarios from the project's development pool."""
+    """Sample individual tasks without replacement from the project's development pool."""
     extra = batch_count - len(plan["batches"])
     if extra <= 0:
         return
     roles = split["scenarios"]
-    instances = split["instances_per_scenario"]
-    scenes_per_batch = plan["batch_size"] // len(instances)
-    rng = random.Random(plan["shuffle_seed"])
-    scenes = rng.sample(sorted(roles["development_only"]), extra * scenes_per_batch)
-    for i in range(0, len(scenes), scenes_per_batch):
-        tasks = [f"{scene}_{instance}" for scene in scenes[i:i + scenes_per_batch] for instance in instances]
-        rng.shuffle(tasks)
-        plan["batches"].append(tasks)
-    roles["train"] = sorted(roles["train"] + scenes)
-    roles["development_only"] = sorted(set(roles["development_only"]) - set(scenes))
+    pool = [f"{scene}_{i}" for scene in sorted(roles["development_only"]) for i in split["instances_per_scenario"]]
+    size = plan["batch_size"]
+    tasks = random.Random(plan["shuffle_seed"]).sample(pool, extra * size)
+    plan["batches"].extend(tasks[i:i + size] for i in range(0, len(tasks), size))
+    scenes = {task.rsplit("_", 1)[0] for task in tasks}
+    roles["train"] = sorted(set(roles["train"]) | scenes)
+    roles["development_only"] = sorted(set(roles["development_only"]) - scenes)
 
 
 def initialize_batches(root, catalog, returns, seed, *, source=None, history=None, pooled_repairs=False,
